@@ -4,7 +4,7 @@
 #!version=v1.0.2-multi
 #!system=ios
 #!arguments=开启自动签到:true,开启Cookie抓取:true,签到执行时间:15 8 * * *,开启失败通知:true,随机签到:false,手动填写Cookie:-
-#!arguments-desc=【开启自动签到】\n控制定时任务是否依次执行多账号签到（true 开启 / false 关闭）。\n\n【开启Cookie抓取】\n开启后访问Nodeseek设置页面 \nwww.nodeseek.com/setting \n会自动收录/更新各账号 Cookie；\n\n【签到执行时间】\n支持每日一次或两次执行，例如 15 8 * * * 表示每天08:15执行；15 8,20 * * * 表示每天08:15和20:15执行。首次查询失败时，第二次可尝试补签。\n\n【开启失败通知】\n有账号签到失败时是否发送本机通知（true 开启 / false 关闭）。\n\n【随机签到】\n控制签到奖励模式：false 为固定🍗x5奖励，true 为随机🍗奖励 \n\n【手动填写Cookie】\n填写 - 或留空时使用自动抓取的账号；如需手动填写多个账号，请用 ||| 分隔，例如：昵称=Cookie1|||昵称=Cookie2。
+#!arguments-desc=【开启自动签到】\n控制定时任务是否依次执行多账号签到（true 开启 / false 关闭）。\n\n【开启Cookie抓取】\n1开启后访问Nodeseek设置页面 \nwww.nodeseek.com/setting \n会自动收录/更新各账号 Cookie；\n\n【签到执行时间】\n支持每日一次或两次执行，例如 15 8 * * * 表示每天08:15执行；15 8,20 * * * 表示每天08:15和20:15执行。首次查询失败时，第二次可尝试补签。\n\n【开启失败通知】\n有账号签到失败时是否发送本机通知（true 开启 / false 关闭）。\n\n【随机签到】\n控制签到奖励模式：false 为固定🍗x5奖励，true 为随机🍗奖励 \n\n【手动填写Cookie】\n填写 - 或留空时使用自动抓取的账号；如需手动填写多个账号，请用 ||| 分隔，例如：昵称=Cookie1|||昵称=Cookie2。
 
 [Script]
 [Script]
