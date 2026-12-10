@@ -1786,7 +1786,7 @@
                 : '';
 
         const prefix =
-            name + ':';
+            name + ' : ';
 
         let text;
 
