@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 多账号版 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 多账号版（支持随机签到参数） — Surge JavaScriptCore.
  * 手动填写多账号请用 ||| 分隔，例如：cookie_a|||cookie_b
  */
 (function () {
@@ -6,7 +6,6 @@
   var ORIGIN = 'https://www.nodeseek.com';
   var PAGE = ORIGIN + '/board';
   var BOARD = ORIGIN + '/api/attendance/board?page=1';
-  var API = ORIGIN + '/api/attendance?random=false';
   var KEY = {
     auth: 'minis_nodeseek_v1_auth_map',
     state: 'minis_nodeseek_v1_state_map',
@@ -17,6 +16,10 @@
   var cfg = null;
   var inRequest = typeof $request !== 'undefined';
   var DEFAULT_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+
+  function attendanceUrl(c) {
+    return ORIGIN + '/api/attendance?random=' + (c && c.random ? 'true' : 'false');
+  }
 
   function end(result) {
     if (completed) return;
@@ -44,14 +47,15 @@
   }
   function parseArgs() {
     var p = String(typeof $argument === 'string' ? $argument : '').split('|');
-    if (p.length < 6) throw failure('bad_config', '模块参数不完整，请检查模块编辑页');
+    if (p.length < 7) throw failure('bad_config', '模块参数不完整，请检查模块编辑页');
     var c = {
       mode: p[0],
       auto: bool(p[1].trim(), '开启自动签到'),
       capture: bool(p[2].trim(), '开启Cookie抓取'),
       time: p[3].trim().replace(/\s+/g, ' '),
       notifyFail: bool(p[4].trim(), '开启失败通知'),
-      manual: p.slice(5).join('|').trim()
+      random: bool(p[5].trim(), '随机签到'),
+      manual: p.slice(6).join('|').trim()
     };
     if (!/^(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* \*$/.test(c.time)) {
       throw failure('bad_config', '签到执行时间须为每日一次，例如 0 8 * * * 或 30 7 * * *');
@@ -295,7 +299,7 @@
     accounts[tag] = Date.now();
     return write(KEY.daily, { day: today, at: Date.now(), accounts: accounts });
   }
-  async function signOne(a, guard, today) {
+  async function signOne(a, guard, today, c) {
     var prev = stateFor(a.tag);
     if (prev && prev.day === today && (prev.status === 'success' || prev.status === 'already')) {
       return { status: 'cached', message: '今日已签到，未发送请求', gain: prev.gain };
@@ -311,7 +315,7 @@
 
     var res = boardState(await request(a, guard, 'GET', BOARD));
     if (res.status === 'unclaimed') {
-      attendanceResult(await request(a, guard, 'POST', API));
+      attendanceResult(await request(a, guard, 'POST', attendanceUrl(c)));
       var verified = boardState(await request(a, guard, 'GET', BOARD));
       if (verified.status !== 'already') {
         throw failure('unconfirmed', '签到后未查到今日签到记录；结果未确认，请打开网站查看，未自动重试');
@@ -337,7 +341,7 @@
         var label = acc.source + '(' + acc.tag.slice(0, 8) + ')';
         var itemRes;
         try {
-          itemRes = await signOne(acc, guard, today);
+          itemRes = await signOne(acc, guard, today, c);
         } catch (e) {
           itemRes = {
             status: 'failed',
