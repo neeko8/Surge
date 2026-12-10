@@ -20,7 +20,7 @@ const USERNAME = "";
 // false：固定签到
 // true ：随机签到
 
-const RANDOM = false;
+const RANDOM = true;
 
 // ==========================================
 // 以下代码无需修改
