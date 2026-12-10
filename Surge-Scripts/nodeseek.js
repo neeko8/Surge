@@ -1,5 +1,7 @@
-/* NodeSeek 鸡腿签到 多账号版（支持随机签到参数） — Surge JavaScriptCore.
- * 手动填写多账号请用 ||| 分隔，例如：cookie_a|||cookie_b
+/* NodeSeek 鸡腿签到 多账号UID版 — Surge JavaScriptCore.
+ * - 监听设置页 /api/account/getInfo/<uid>（需含 signature=1 与 phone=1），按 member_id + member_name 保存多账号 Cookie
+ * - 支持随机签到开关（random=true/false）与手动多账号配置（备注名=Cookie|||备注名2=Cookie2）
+ * - 保留防跳转、不重放失败 POST、按北京时间去重、串行执行防风控与汇总通知
  */
 (function () {
   'use strict';
@@ -7,10 +9,10 @@
   var PAGE = ORIGIN + '/board';
   var BOARD = ORIGIN + '/api/attendance/board?page=1';
   var KEY = {
-    auth: 'minis_nodeseek_v1_auth_map',
-    state: 'minis_nodeseek_v1_state_map',
-    daily: 'minis_nodeseek_v1_daily',
-    lock: 'minis_nodeseek_v1_lock'
+    auth: 'minis_nodeseek_v2_auth_uid_map',
+    state: 'minis_nodeseek_v2_state_uid_map',
+    daily: 'minis_nodeseek_v2_daily',
+    lock: 'minis_nodeseek_v2_lock'
   };
   var completed = false;
   var cfg = null;
@@ -20,7 +22,6 @@
   function attendanceUrl(c) {
     return ORIGIN + '/api/attendance?random=' + (c && c.random ? 'true' : 'false');
   }
-
   function end(result) {
     if (completed) return;
     completed = true;
@@ -117,6 +118,28 @@
     var m = read(KEY.state);
     return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
   }
+  function parseManualEntry(entry, idx) {
+    var alias = '';
+    var rawCookie = entry;
+    var eqIdx = entry.indexOf('=');
+    var semiIdx = entry.indexOf(';');
+    if (eqIdx > 0 && (semiIdx === -1 || eqIdx < semiIdx)) {
+      var prefix = entry.slice(0, eqIdx).trim();
+      if (/[^\x00-\x7F]/.test(prefix) || !/^(?:smac|session|cf_clearance|__cf_bm|_ga|_gid)$/i.test(prefix)) {
+        alias = prefix;
+        rawCookie = entry.slice(eqIdx + 1).trim();
+      }
+    }
+    var info = cookieInfo(rawCookie);
+    var key = alias ? ('manual_' + alias) : ('manual_' + info.tag);
+    return {
+      key: key,
+      name: alias || ('手动#' + idx),
+      uid: '',
+      cookie: info.cookie,
+      tag: info.tag
+    };
+  }
   function accountsFor(c) {
     var map = getAuthMap();
     var list = [];
@@ -125,31 +148,39 @@
     if (c.manual) {
       var rawList = c.manual.split('|||').map(function (s) { return s.trim(); }).filter(Boolean);
       for (var i = 0; i < rawList.length; i++) {
-        var info = cookieInfo(rawList[i]);
-        if (seen[info.tag]) continue;
-        seen[info.tag] = true;
-        var saved = map[info.tag];
-        info.ua = saved && uaSafe(saved.ua) ? saved.ua : DEFAULT_UA;
-        info.source = '手动参数#' + (list.length + 1);
-        list.push(info);
+        var mAcc = parseManualEntry(rawList[i], i + 1);
+        if (seen[mAcc.key]) continue;
+        seen[mAcc.key] = true;
+        var matchedUa = DEFAULT_UA;
+        Object.keys(map).forEach(function (k) {
+          if (map[k] && map[k].tag === mAcc.tag && uaSafe(map[k].ua)) matchedUa = map[k].ua;
+        });
+        mAcc.ua = matchedUa;
+        list.push(mAcc);
       }
       if (list.length) return list;
     }
 
-    var tags = Object.keys(map);
-    for (var j = 0; j < tags.length; j++) {
-      var item = map[tags[j]];
+    var keys = Object.keys(map);
+    for (var j = 0; j < keys.length; j++) {
+      var item = map[keys[j]];
       if (!item || typeof item.cookie !== 'string') continue;
       var a = cookieInfo(item.cookie);
-      if (seen[a.tag]) continue;
-      seen[a.tag] = true;
-      a.ua = uaSafe(item.ua) ? item.ua : DEFAULT_UA;
-      a.source = '自动抓取#' + (list.length + 1);
-      list.push(a);
+      var key = item.key || keys[j];
+      if (seen[key]) continue;
+      seen[key] = true;
+      list.push({
+        key: key,
+        name: item.name || ('账号#' + (list.length + 1)),
+        uid: item.uid || '',
+        cookie: a.cookie,
+        tag: a.tag,
+        ua: uaSafe(item.ua) ? item.ua : DEFAULT_UA
+      });
     }
 
     if (!list.length) {
-      throw failure('no_cookie', '尚无 Cookie：请开启抓取并登录访问 NodeSeek，或手动填写 Cookie');
+      throw failure('no_cookie', '尚无 Cookie：请开启抓取并访问个人设置页，或手动填写 Cookie');
     }
     return list;
   }
@@ -157,52 +188,79 @@
   function announce(body) {
     try { $notification.post('NodeSeek 鸡腿签到', '', body, { 'url': PAGE }); } catch (_) {}
   }
-  function stateFor(tag) {
+  function stateFor(accKey) {
     var m = getStateMap();
-    return m[tag] || null;
+    return m[accKey] || null;
   }
-  function saveState(tag, res) {
+  function saveState(accKey, res) {
     var m = getStateMap();
-    m[tag] = res;
+    m[accKey] = res;
     return write(KEY.state, m);
+  }
+  function isSettingsGetInfoUrl(url) {
+    var u = String(url || '');
+    if (!/^https:\/\/www\.nodeseek\.com\/api\/account\/getInfo\/\d+\?/i.test(u)) return false;
+    return /(?:^|[?&])signature=1(?:&|$)/.test(u) && /(?:^|[?&])phone=1(?:&|$)/.test(u);
   }
   function capture(c) {
     if (!c.capture) return { status: 'capture_disabled' };
     var r = $request;
-    if (!r || !/^https:\/\/www\.nodeseek\.com\/api\/attendance\/board\?page=[1-9]\d*$/i.test(String(r.url || '')) ||
-        !/^GET$/i.test(String(r.method || ''))) return { status: 'capture_ignored' };
+    if (!r || !isSettingsGetInfoUrl(r.url) || !/^GET$/i.test(String(r.method || ''))) {
+      return { status: 'capture_ignored' };
+    }
     if (typeof $response === 'undefined' || !$response) return { status: 'capture_ignored' };
+
+    var respStatus = Number($response.status || $response.statusCode);
+    if (!(respStatus >= 200 && respStatus < 300)) return { status: 'capture_ignored' };
+
+    var j;
     try {
-      boardState({ status: Number($response.status || $response.statusCode), body: $response.body });
+      j = typeof $response.body === 'string' ? JSON.parse($response.body) : null;
     } catch (_) { return { status: 'capture_ignored' }; }
+    if (!j || j.success !== true || !j.detail || typeof j.detail !== 'object') {
+      return { status: 'capture_ignored' };
+    }
+
+    var uid = j.detail.member_id != null ? String(j.detail.member_id).trim() : '';
+    var name = j.detail.member_name != null ? String(j.detail.member_name).trim() : '';
+    if (!uid) return { status: 'capture_ignored' };
+
+    var rawCookie = header(r.headers, 'cookie');
+    if (!rawCookie) return { status: 'capture_ignored' };
     var a;
-    try { a = cookieInfo(header(r.headers, 'cookie')); } catch (_) { return { status: 'capture_ignored' }; }
+    try { a = cookieInfo(rawCookie); } catch (_) { return { status: 'capture_ignored' }; }
     var ua = header(r.headers, 'user-agent');
     if (!uaSafe(ua)) return { status: 'capture_ignored' };
 
+    var accKey = 'uid_' + uid;
+    var displayName = name || ('UID:' + uid);
     var map = getAuthMap();
-    var old = map[a.tag];
-    var totalBefore = Object.keys(map).length;
+    var old = map[accKey];
     var isNew = !old;
-    if (!isNew && old.cookie === a.cookie && old.ua === ua) return { status: 'capture_unchanged' };
+    if (!isNew && old.cookie === a.cookie && old.ua === ua && old.name === displayName) {
+      return { status: 'capture_unchanged' };
+    }
 
-    map[a.tag] = { cookie: a.cookie, ua: ua, at: Date.now() };
+    map[accKey] = {
+      key: accKey,
+      uid: uid,
+      name: displayName,
+      cookie: a.cookie,
+      tag: a.tag,
+      ua: ua,
+      at: Date.now()
+    };
     if (!write(KEY.auth, map)) {
       if (c.notifyFail) announce('Cookie 抓取失败\nSurge 本地存储写入失败');
       return { status: 'capture_failed' };
     }
     var countNow = Object.keys(map).length;
-    if (isNew) {
-      announce('已收录新账号 Cookie（当前共 ' + countNow + ' 个账号）\n' +
-        (c.manual ? '当前优先使用手动参数；清空手动参数后使用抓取值' : '将在设定时间依次自动签到'));
-    } else if (totalBefore > 0) {
-      announce('已更新已有账号 Cookie（当前共 ' + countNow + ' 个账号）');
-    }
+    announce((isNew ? '已收录新账号：' : '已更新账号：') + displayName + '（UID: ' + uid + '）\n当前共保存 ' + countNow + ' 个账号');
     return { status: 'captured' };
   }
   function acquire() {
     var old = read(KEY.lock), now = Date.now();
-    if (old && Number.isFinite(old.until) && old.until > now && old.until < now + 120000) return null;
+    if (old && Number.isFinite(old.until) && old.until > now && old.until < now + 180000) return null;
     var guard = { owner: now + '-' + Math.random().toString(36).slice(2), until: now + 180000 };
     if (!write(KEY.lock, guard)) throw failure('storage_failed', 'Surge 本地存储不可写，未发送签到请求');
     var check = read(KEY.lock);
@@ -247,8 +305,8 @@
     });
   }
   function parseJSON(r) {
-    if (r.status >= 300 && r.status < 400) throw failure('redirect', '接口发生跳转，已停止；请登录 NodeSeek 后重新抓取 Cookie');
-    if (r.status === 401) throw failure('unauthorized', '登录态失效，请重新登录并抓取 Cookie');
+    if (r.status >= 300 && r.status < 400) throw failure('redirect', '接口发生跳转，已停止；请重新登录并访问设置页抓取 Cookie');
+    if (r.status === 401) throw failure('unauthorized', '登录态失效，请重新登录并访问设置页抓取 Cookie');
     if (r.status === 403) throw failure('forbidden', '请求被拒绝或需网站验证，请在浏览器完成验证后重新抓取 Cookie');
     if (r.status === 429) throw failure('rate_limited', '请求过于频繁，请稍后手动处理，未自动重试');
     if (!(r.status >= 200 && r.status < 300)) throw failure('http_error', '接口返回 HTTP ' + (Number.isFinite(r.status) ? r.status : '未知') + '，未自动重试');
@@ -260,7 +318,7 @@
   function boardState(r) {
     var j = parseJSON(r), msg = typeof j.message === 'string' ? j.message : '';
     if (/wrong page|未登录|尚未登录|请先登录|登录(?:已)?(?:失效|过期)|not\s+logged\s+in|unauthori[sz]ed|forbidden/i.test(msg)) {
-      throw failure('unauthorized', '登录态无效或需要网站验证，请重新登录并抓取 Cookie');
+      throw failure('unauthorized', '登录态无效或需要网站验证，请重新登录并访问设置页抓取 Cookie');
     }
     if (Object.prototype.hasOwnProperty.call(j, 'error') || Object.prototype.hasOwnProperty.call(j, 'errors') ||
         (Object.prototype.hasOwnProperty.call(j, 'success') && typeof j.success !== 'boolean') ||
@@ -287,28 +345,28 @@
     if (j.success === false) throw failure('business_failed', '网站拒绝了签到请求，请打开 NodeSeek 查看详细原因，未自动重试');
     throw failure('unknown_response', '签到接口返回结构无法确认，未自动重试');
   }
-  function wasAttempted(daily, tag, today) {
-    return !!(daily && daily.day === today && daily.accounts && Object.prototype.hasOwnProperty.call(daily.accounts, tag));
+  function wasAttempted(daily, accKey, today) {
+    return !!(daily && daily.day === today && daily.accounts && Object.prototype.hasOwnProperty.call(daily.accounts, accKey));
   }
-  function markAttempted(today, tag) {
+  function markAttempted(today, accKey) {
     var daily = read(KEY.daily);
     var accounts = {};
     if (daily && daily.day === today && daily.accounts && typeof daily.accounts === 'object') {
       Object.keys(daily.accounts).forEach(function (k) { accounts[k] = daily.accounts[k]; });
     }
-    accounts[tag] = Date.now();
+    accounts[accKey] = Date.now();
     return write(KEY.daily, { day: today, at: Date.now(), accounts: accounts });
   }
   async function signOne(a, guard, today, c) {
-    var prev = stateFor(a.tag);
+    var prev = stateFor(a.key);
     if (prev && prev.day === today && (prev.status === 'success' || prev.status === 'already')) {
       return { status: 'cached', message: '今日已签到，未发送请求', gain: prev.gain };
     }
     var daily = read(KEY.daily);
-    if (wasAttempted(daily, a.tag, today)) {
+    if (wasAttempted(daily, a.key, today)) {
       return { status: 'skipped', message: '今日已自动执行过一次，不重复请求' };
     }
-    if (!markAttempted(today, a.tag)) {
+    if (!markAttempted(today, a.key)) {
       throw failure('storage_failed', '无法保存每日执行记录，未发送签到请求');
     }
     if (!owns(guard)) throw failure('lock_lost', '执行锁已失效，未发送签到请求');
@@ -338,7 +396,7 @@
     try {
       for (var i = 0; i < accounts.length; i++) {
         var acc = accounts[i];
-        var label = acc.source + '(' + acc.tag.slice(0, 8) + ')';
+        var label = acc.uid ? (acc.name + '(' + acc.uid + ')') : acc.name;
         var itemRes;
         try {
           itemRes = await signOne(acc, guard, today, c);
@@ -352,8 +410,8 @@
         itemRes.at = Date.now();
         itemRes.day = today;
         itemRes.mode = 'auto';
-        itemRes.tag = acc.tag;
-        saveState(acc.tag, itemRes);
+        itemRes.key = acc.key;
+        saveState(acc.key, itemRes);
 
         if (itemRes.status === 'success') {
           hasNewSuccess = true;
