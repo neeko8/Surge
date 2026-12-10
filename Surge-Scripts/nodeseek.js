@@ -1,6 +1,5 @@
-/* NodeSeek 鸡腿签到 v1.1.0-multi — Surge JavaScriptCore.
- * Local-only cron + multi-account board-response capture. No interactive sign-in entry.
- * No redirects, POST retries, raw response logging or remote notifications.
+/* NodeSeek 鸡腿签到 多账号版 — Surge JavaScriptCore.
+ * 手动填写多账号请用 ||| 分隔，例如：cookie_a|||cookie_b
  */
 (function () {
   'use strict';
@@ -9,8 +8,8 @@
   var BOARD = ORIGIN + '/api/attendance/board?page=1';
   var API = ORIGIN + '/api/attendance?random=false';
   var KEY = {
-    auth: 'minis_nodeseek_v1_auth',
-    state: 'minis_nodeseek_v1_state',
+    auth: 'minis_nodeseek_v1_auth_map',
+    state: 'minis_nodeseek_v1_state_map',
     daily: 'minis_nodeseek_v1_daily',
     lock: 'minis_nodeseek_v1_lock'
   };
@@ -31,6 +30,9 @@
   function write(key, value) {
     try { return $persistentStore.write(JSON.stringify(value), key) === true; }
     catch (_) { return false; }
+  }
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
   function failure(code, text) {
     var e = new Error(text); e.nsCode = code; return e;
@@ -90,10 +92,7 @@
       throw failure('bad_cookie', 'Cookie 格式无效：请填写完整 Cookie 请求头内容');
     }
     var stable = parts.filter(function (p) { return /^(?:smac|session)=.+$/.test(p); });
-    return {
-      cookie: cookie,
-      tag: fingerprint((stable.length ? stable : parts).slice().sort().join(';'))
-    };
+    return { cookie: cookie, tag: fingerprint((stable.length ? stable : parts).slice().sort().join(';')) };
   }
   function fingerprint(s) {
     var a = 2166136261, b = 5381;
@@ -106,70 +105,43 @@
   function uaSafe(ua) {
     return typeof ua === 'string' && ua.length > 0 && ua.length <= 1024 && !/[\r\n\x00]/.test(ua);
   }
-  function normalizeAuthStore(raw) {
-    var map = {};
-    if (!raw || typeof raw !== 'object') return map;
-    if (raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
-      Object.keys(raw.accounts).forEach(function (k) {
-        var item = raw.accounts[k];
-        if (item && typeof item.cookie === 'string') {
-          var t = item.tag || k;
-          map[t] = {
-            cookie: item.cookie,
-            tag: t,
-            ua: uaSafe(item.ua) ? item.ua : DEFAULT_UA,
-            at: item.at || 0
-          };
-        }
-      });
-      return map;
-    }
-    if (typeof raw.cookie === 'string') {
-      try {
-        var info = cookieInfo(raw.cookie);
-        map[info.tag] = {
-          cookie: info.cookie,
-          tag: raw.tag || info.tag,
-          ua: uaSafe(raw.ua) ? raw.ua : DEFAULT_UA,
-          at: raw.at || 0
-        };
-      } catch (_) {}
-    }
-    return map;
+  function getAuthMap() {
+    var m = read(KEY.auth);
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
   }
-  function authListFor(c) {
-    var savedMap = normalizeAuthStore(read(KEY.auth));
+  function getStateMap() {
+    var m = read(KEY.state);
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
+  }
+  function accountsFor(c) {
+    var map = getAuthMap();
     var list = [];
     var seen = {};
 
     if (c.manual) {
-      var lines = c.manual.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
-      for (var i = 0; i < lines.length; i++) {
-        var manual = cookieInfo(lines[i]);
-        if (seen[manual.tag]) continue;
-        seen[manual.tag] = true;
-        var matched = savedMap[manual.tag];
-        manual.ua = matched && uaSafe(matched.ua) ? matched.ua : DEFAULT_UA;
-        manual.source = '手动参数';
-        manual.label = '手动#' + (list.length + 1) + ' (' + manual.tag.slice(0, 6) + ')';
-        list.push(manual);
+      var rawList = c.manual.split('|||').map(function (s) { return s.trim(); }).filter(Boolean);
+      for (var i = 0; i < rawList.length; i++) {
+        var info = cookieInfo(rawList[i]);
+        if (seen[info.tag]) continue;
+        seen[info.tag] = true;
+        var saved = map[info.tag];
+        info.ua = saved && uaSafe(saved.ua) ? saved.ua : DEFAULT_UA;
+        info.source = '手动参数#' + (list.length + 1);
+        list.push(info);
       }
+      if (list.length) return list;
     }
 
-    var savedKeys = Object.keys(savedMap).sort(function (k1, k2) {
-      return (savedMap[k1].at || 0) - (savedMap[k2].at || 0);
-    });
-    for (var j = 0; j < savedKeys.length; j++) {
-      var item = savedMap[savedKeys[j]];
-      if (seen[item.tag]) continue;
-      seen[item.tag] = true;
-      list.push({
-        cookie: item.cookie,
-        tag: item.tag,
-        ua: uaSafe(item.ua) ? item.ua : DEFAULT_UA,
-        source: '自动抓取',
-        label: '账号#' + (list.length + 1) + ' (' + item.tag.slice(0, 6) + ')'
-      });
+    var tags = Object.keys(map);
+    for (var j = 0; j < tags.length; j++) {
+      var item = map[tags[j]];
+      if (!item || typeof item.cookie !== 'string') continue;
+      var a = cookieInfo(item.cookie);
+      if (seen[a.tag]) continue;
+      seen[a.tag] = true;
+      a.ua = uaSafe(item.ua) ? item.ua : DEFAULT_UA;
+      a.source = '自动抓取#' + (list.length + 1);
+      list.push(a);
     }
 
     if (!list.length) {
@@ -178,81 +150,56 @@
     return list;
   }
   function dayCN() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
-  function sleep(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
-  }
   function announce(body) {
-    try { $notification.post('NodeSeek 鸡腿签到', '', body, {'url': PAGE}); } catch (_) {}
+    try { $notification.post('NodeSeek 鸡腿签到', '', body, { 'url': PAGE }); } catch (_) {}
   }
-  function notifyResult(result) {
-    var prefix = result.label ? '[' + result.label + '] ' : '';
-    if (result.status === 'success') {
-      announce(prefix + '签到成功' + (result.gain == null ? '' : '，获得 ' + result.gain + ' 个鸡腿'));
-    } else if (result.status === 'failed' && notifyFailureEnabled()) {
-      announce(prefix + '签到失败\n' + result.message);
-    }
+  function stateFor(tag) {
+    var m = getStateMap();
+    return m[tag] || null;
   }
-  function stateFor(a) {
-    var s = read(KEY.state);
-    if (!s || typeof s !== 'object') return null;
-    if (s.accounts && typeof s.accounts === 'object' && !Array.isArray(s.accounts)) {
-      return s.accounts[a.tag] || null;
-    }
-    return s.tag === a.tag ? s : null;
-  }
-  function saveAccountState(a, item) {
-    var s = read(KEY.state);
-    var map = {};
-    if (s && typeof s === 'object') {
-      if (s.accounts && typeof s.accounts === 'object' && !Array.isArray(s.accounts)) {
-        Object.keys(s.accounts).forEach(function (k) { map[k] = s.accounts[k]; });
-      } else if (s.tag) {
-        map[s.tag] = s;
-      }
-    }
-    map[a.tag] = item;
-    return write(KEY.state, {updatedAt: Date.now(), accounts: map});
+  function saveState(tag, res) {
+    var m = getStateMap();
+    m[tag] = res;
+    return write(KEY.state, m);
   }
   function capture(c) {
-    if (!c.capture) return {status: 'capture_disabled'};
+    if (!c.capture) return { status: 'capture_disabled' };
     var r = $request;
     if (!r || !/^https:\/\/www\.nodeseek\.com\/api\/attendance\/board\?page=[1-9]\d*$/i.test(String(r.url || '')) ||
-        !/^GET$/i.test(String(r.method || ''))) return {status: 'capture_ignored'};
-    if (typeof $response === 'undefined' || !$response) return {status: 'capture_ignored'};
+        !/^GET$/i.test(String(r.method || ''))) return { status: 'capture_ignored' };
+    if (typeof $response === 'undefined' || !$response) return { status: 'capture_ignored' };
     try {
-      boardState({status: Number($response.status || $response.statusCode), body: $response.body});
-    } catch (_) { return {status: 'capture_ignored'}; }
+      boardState({ status: Number($response.status || $response.statusCode), body: $response.body });
+    } catch (_) { return { status: 'capture_ignored' }; }
     var a;
-    try { a = cookieInfo(header(r.headers, 'cookie')); } catch (_) { return {status: 'capture_ignored'}; }
+    try { a = cookieInfo(header(r.headers, 'cookie')); } catch (_) { return { status: 'capture_ignored' }; }
     var ua = header(r.headers, 'user-agent');
-    if (!uaSafe(ua)) return {status: 'capture_ignored'};
+    if (!uaSafe(ua)) return { status: 'capture_ignored' };
 
-    var map = normalizeAuthStore(read(KEY.auth));
-    var old = map[a.tag] || null;
-    var isNewAccount = !old;
-    var changed = !old || old.cookie !== a.cookie || old.ua !== ua;
-    if (!changed) return {status: 'capture_unchanged'};
+    var map = getAuthMap();
+    var old = map[a.tag];
+    var totalBefore = Object.keys(map).length;
+    var isNew = !old;
+    if (!isNew && old.cookie === a.cookie && old.ua === ua) return { status: 'capture_unchanged' };
 
-    map[a.tag] = {cookie: a.cookie, tag: a.tag, ua: ua, at: Date.now()};
-    var total = Object.keys(map).length;
-    if (!write(KEY.auth, {updatedAt: Date.now(), accounts: map})) {
+    map[a.tag] = { cookie: a.cookie, ua: ua, at: Date.now() };
+    if (!write(KEY.auth, map)) {
       if (c.notifyFail) announce('Cookie 抓取失败\nSurge 本地存储写入失败');
-      return {status: 'capture_failed'};
+      return { status: 'capture_failed' };
     }
-    if (isNewAccount) {
-      announce('已新增保存 Cookie（当前共 ' + total + ' 个账号）\n' +
-        (c.manual ? '当前优先使用手动 Cookie；清空手动参数后使用抓取值' : '将在设定时间依次自动签到'));
-    } else {
-      announce('已更新账号 Cookie（' + a.tag.slice(0, 6) + '，当前共 ' + total + ' 个账号）');
+    var countNow = Object.keys(map).length;
+    if (isNew) {
+      announce('已收录新账号 Cookie（当前共 ' + countNow + ' 个账号）\n' +
+        (c.manual ? '当前优先使用手动参数；清空手动参数后使用抓取值' : '将在设定时间依次自动签到'));
+    } else if (totalBefore > 0) {
+      announce('已更新已有账号 Cookie（当前共 ' + countNow + ' 个账号）');
     }
-    return {status: 'captured', count: total};
+    return { status: 'captured' };
   }
-  function acquire(accountCount) {
+  function acquire() {
     var old = read(KEY.lock), now = Date.now();
-    if (old && Number.isFinite(old.until) && old.until > now && old.until < now + 300000) return null;
-    var n = Math.max(1, Number(accountCount) || 1);
-    var ttl = Math.min(240000, 55000 + Math.max(0, n - 1) * 20000);
-    var guard = {owner: now + '-' + Math.random().toString(36).slice(2), until: now + ttl};
+    if (old && Number.isFinite(old.until) && old.until > now && old.until < now + 120000) return null;
+    var guard = { owner: now + '-' + Math.random().toString(36).slice(2), until: now + 180000 };
     if (!write(KEY.lock, guard)) throw failure('storage_failed', 'Surge 本地存储不可写，未发送签到请求');
     var check = read(KEY.lock);
     return check && check.owner === guard.owner ? guard : null;
@@ -264,20 +211,7 @@
   function release(guard) {
     if (!guard) return;
     var x = read(KEY.lock);
-    if (x && x.owner === guard.owner) write(KEY.lock, {owner: '', until: 0});
-  }
-  function sameAuth(a) {
-    if (!cfg) return false;
-    if (a.source === '手动参数') {
-      try {
-        return authListFor(cfg).some(function (x) {
-          return x.source === '手动参数' && x.tag === a.tag && x.cookie === a.cookie;
-        });
-      } catch (_) { return false; }
-    }
-    var map = normalizeAuthStore(read(KEY.auth));
-    var cur = map[a.tag];
-    return !!(cur && cur.tag === a.tag && cur.cookie === a.cookie);
+    if (x && x.owner === guard.owner) write(KEY.lock, { owner: '', until: 0 });
   }
   function request(a, guard, method, url) {
     return new Promise(function (resolve, reject) {
@@ -292,13 +226,7 @@
       try {
         var options = {
           url: url,
-          headers: {
-            'Cookie': a.cookie,
-            'User-Agent': a.ua,
-            'Origin': ORIGIN,
-            'Referer': PAGE,
-            'Accept': 'application/json'
-          },
+          headers: { 'Cookie': a.cookie, 'User-Agent': a.ua, 'Origin': ORIGIN, 'Referer': PAGE, 'Accept': 'application/json' },
           timeout: 12,
           'auto-redirect': false,
           'auto-cookie': false
@@ -308,9 +236,8 @@
         fn.call($httpClient, options, function (error, response, data) {
           if (settled || completed) return;
           if (!owns(guard)) return finish(failure('lock_lost', '执行锁已失效；结果未确认，请打开网站查看'));
-          if (!sameAuth(a)) return finish(failure('account_changed', 'Cookie 已变更；旧登录态请求结果未记入当前状态，请打开网站确认'));
           if (error) return finish(failure('network_error', '网络请求失败；结果未确认，请先打开网站查看，未自动重试'));
-          finish(null, {status: Number(response && (response.status || response.statusCode)), body: data});
+          finish(null, { status: Number(response && (response.status || response.statusCode)), body: data });
         });
       } catch (_) { finish(failure('network_error', '无法发送网络请求，未自动重试')); }
     });
@@ -343,10 +270,10 @@
       throw failure('board_failed', '状态接口报告错误，未发送签到请求');
     }
     if (!Object.prototype.hasOwnProperty.call(j, 'record')) throw failure('unknown_response', '状态接口缺少签到记录，未发送签到请求');
-    if (j.record === null) return {status: 'unclaimed'};
+    if (j.record === null) return { status: 'unclaimed' };
     if (j.record && typeof j.record === 'object' && !Array.isArray(j.record)) {
       var gain = typeof j.record.gain === 'number' && Number.isFinite(j.record.gain) && j.record.gain >= 0 ? j.record.gain : null;
-      return {status: 'already', message: '今日已签到', gain: gain};
+      return { status: 'already', message: '今日已签到', gain: gain };
     }
     throw failure('unknown_response', '状态接口返回了无法识别的签到记录，未发送签到请求');
   }
@@ -359,110 +286,93 @@
   function wasAttempted(daily, tag, today) {
     return !!(daily && daily.day === today && daily.accounts && Object.prototype.hasOwnProperty.call(daily.accounts, tag));
   }
-  function markAttempted(tag, today) {
+  function markAttempted(today, tag) {
     var daily = read(KEY.daily);
     var accounts = {};
-    if (daily && daily.day === today) {
-      if (daily.accounts && typeof daily.accounts === 'object') {
-        Object.keys(daily.accounts).forEach(function (k) { accounts[k] = daily.accounts[k]; });
-      }
-      if (typeof daily.tag === 'string') accounts[daily.tag] = daily.at || Date.now();
+    if (daily && daily.day === today && daily.accounts && typeof daily.accounts === 'object') {
+      Object.keys(daily.accounts).forEach(function (k) { accounts[k] = daily.accounts[k]; });
     }
     accounts[tag] = Date.now();
-    if (!write(KEY.daily, {day: today, tag: tag, at: Date.now(), accounts: accounts})) {
-      throw failure('storage_failed', '无法保存每日执行记录，未发送签到请求');
-    }
+    return write(KEY.daily, { day: today, at: Date.now(), accounts: accounts });
   }
   async function signOne(a, guard, today) {
-    var result;
-    try {
-      var prev = stateFor(a);
-      if (prev && prev.day === today && (prev.status === 'success' || prev.status === 'already')) {
-        return {status: 'cached', message: '今日已签到，未发送请求', label: a.label, tag: a.tag};
-      }
-      var daily = read(KEY.daily);
-      if (wasAttempted(daily, a.tag, today)) {
-        return {status: 'skipped', message: '今日已自动执行过一次，不重复请求', label: a.label, tag: a.tag};
-      }
-      daily = read(KEY.daily);
-      if (wasAttempted(daily, a.tag, today)) {
-        return {status: 'skipped', message: '今日已自动执行过一次，不重复请求', label: a.label, tag: a.tag};
-      }
-      markAttempted(a.tag, today);
-      if (!owns(guard)) throw failure('lock_lost', '执行锁已失效，未发送签到请求');
-
-      result = boardState(await request(a, guard, 'GET', BOARD));
-      if (result.status === 'unclaimed') {
-        attendanceResult(await request(a, guard, 'POST', API));
-        var verified = boardState(await request(a, guard, 'GET', BOARD));
-        if (verified.status !== 'already') {
-          throw failure('unconfirmed', '签到后未查到今日签到记录；结果未确认，请打开网站查看，未自动重试');
-        }
-        result = {status: 'success', message: '签到成功', gain: verified.gain};
-      }
-    } catch (e) {
-      result = {
-        status: 'failed',
-        code: e && e.nsCode || 'internal_error',
-        message: e && e.nsCode ? e.message : '脚本执行异常，请查看模块设置，未自动重试'
-      };
+    var prev = stateFor(a.tag);
+    if (prev && prev.day === today && (prev.status === 'success' || prev.status === 'already')) {
+      return { status: 'cached', message: '今日已签到，未发送请求', gain: prev.gain };
     }
-
-    result.at = Date.now();
-    result.day = today;
-    result.mode = 'auto';
-    result.tag = a.tag;
-    result.label = a.label;
-
-    if (sameAuth(a)) {
-      if (!saveAccountState(a, result)) {
-        result = {
-          status: 'failed',
-          code: 'storage_failed',
-          message: '签到结果无法保存；请打开网站核实，勿立即重复签到',
-          at: Date.now(),
-          day: today,
-          mode: 'auto',
-          tag: a.tag,
-          label: a.label
-        };
-      }
+    var daily = read(KEY.daily);
+    if (wasAttempted(daily, a.tag, today)) {
+      return { status: 'skipped', message: '今日已自动执行过一次，不重复请求' };
     }
-    notifyResult(result);
-    return result;
+    if (!markAttempted(today, a.tag)) {
+      throw failure('storage_failed', '无法保存每日执行记录，未发送签到请求');
+    }
+    if (!owns(guard)) throw failure('lock_lost', '执行锁已失效，未发送签到请求');
+
+    var res = boardState(await request(a, guard, 'GET', BOARD));
+    if (res.status === 'unclaimed') {
+      attendanceResult(await request(a, guard, 'POST', API));
+      var verified = boardState(await request(a, guard, 'GET', BOARD));
+      if (verified.status !== 'already') {
+        throw failure('unconfirmed', '签到后未查到今日签到记录；结果未确认，请打开网站查看，未自动重试');
+      }
+      res = { status: 'success', message: '签到成功', gain: verified.gain };
+    }
+    return res;
   }
   async function sign(c) {
-    if (!c.auto) return {status: 'disabled', message: '自动签到已关闭'};
+    if (!c.auto) return { status: 'disabled', message: '自动签到已关闭' };
     var today = dayCN();
-    var list = authListFor(c);
-    var guard = acquire(list.length);
-    if (!guard) return {status: 'busy', message: '已有签到正在执行，请稍后查看结果'};
+    var accounts = accountsFor(c);
+    var guard = acquire();
+    if (!guard) return { status: 'busy', message: '已有签到正在执行，请稍后查看结果' };
+
+    var lines = [];
+    var hasFailure = false;
+    var hasNewSuccess = false;
 
     try {
-      var results = [];
-      for (var i = 0; i < list.length; i++) {
-        if (!owns(guard)) {
-          results.push({
+      for (var i = 0; i < accounts.length; i++) {
+        var acc = accounts[i];
+        var label = acc.source + '(' + acc.tag.slice(0, 8) + ')';
+        var itemRes;
+        try {
+          itemRes = await signOne(acc, guard, today);
+        } catch (e) {
+          itemRes = {
             status: 'failed',
-            code: 'lock_lost',
-            message: '执行锁已失效，未发送签到请求',
-            label: list[i].label,
-            tag: list[i].tag
-          });
-          break;
+            code: e && e.nsCode || 'internal_error',
+            message: e && e.nsCode ? e.message : '脚本执行异常，请查看模块设置，未自动重试'
+          };
         }
-        results.push(await signOne(list[i], guard, today));
-        if (i < list.length - 1) await sleep(1200);
+        itemRes.at = Date.now();
+        itemRes.day = today;
+        itemRes.mode = 'auto';
+        itemRes.tag = acc.tag;
+        saveState(acc.tag, itemRes);
+
+        if (itemRes.status === 'success') {
+          hasNewSuccess = true;
+          lines.push(label + ': 成功' + (itemRes.gain == null ? '' : ' +' + itemRes.gain));
+        } else if (itemRes.status === 'already' || itemRes.status === 'cached') {
+          lines.push(label + ': 今日已签到' + (itemRes.gain == null ? '' : ' (' + itemRes.gain + ')'));
+        } else if (itemRes.status === 'skipped') {
+          lines.push(label + ': 今日已执行过');
+        } else {
+          hasFailure = true;
+          lines.push(label + ': 失败 - ' + itemRes.message);
+        }
+
+        if (i < accounts.length - 1) await sleep(3000);
       }
-      return {
-        status: 'completed',
-        day: today,
-        total: list.length,
-        results: results
-      };
     } finally {
       release(guard);
     }
+
+    if (hasNewSuccess || (hasFailure && notifyFailureEnabled())) {
+      announce(lines.join('\n'));
+    }
+    return { status: hasFailure ? 'partial_or_failed' : 'ok', details: lines };
   }
   async function main() {
     try {
@@ -479,7 +389,7 @@
         code: e && e.nsCode || 'internal_error',
         message: e && e.nsCode ? e.message : '脚本执行异常，请检查模块设置'
       };
-      if (!inRequest) notifyResult(r);
+      if (!inRequest && notifyFailureEnabled()) announce('签到失败\n' + r.message);
       end(r);
     }
   }
