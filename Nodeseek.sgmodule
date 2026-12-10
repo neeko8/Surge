@@ -1,5 +1,5 @@
 #!name=NodeSeek🍗签到（多账号版）
-#!desc=支持多账号自动抓取或手动填写（多条用 ||| 分隔），可配置固定/随机签到，每日定时串行领取 NodeSeek 鸡腿，合并汇总通知。
+#!desc=支持多账号自动抓取或手动填写（多条用 ||| 分隔），可配置固定/随机签到，每日定时签到领取 NodeSeek鸡腿🍗。
 #!author=zhiaon (多账号改造)
 #!version=v1.0.2-multi
 #!system=ios
