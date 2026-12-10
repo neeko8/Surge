@@ -1,0 +1,14 @@
+#!name=NodeSeek签到
+#!desc=自动抓取或手动填写 Cookie，每日定时领取 NodeSeek 鸡腿；无面板，支持自动签到、Cookie 抓取及失败通知开关。
+#!author=zhiaon
+#!version=v1.0.1
+#!system=ios
+#!arguments=开启自动签到:true,开启Cookie抓取:true,签到执行时间:0 8 * * *,开启失败通知:true,手动填写Cookie:-
+#!arguments-desc=【开启自动签到】\n功能说明：控制定时任务是否发送签到请求。\n配置方法：填写 true 开启，false 关闭；默认开启。\n取值示例：\n· true：开启每日自动签到\n· false：关闭自动签到，不发送签到请求\n注意事项：仅控制自动执行，不影响 Cookie 抓取。每天按北京时间去重，自动失败不重试。\n\n【开启Cookie抓取】\n功能说明：从登录后的 NodeSeek GET board 接口有效 JSON 响应所对应的请求保存完整 Cookie 和浏览器 User-Agent。\n配置方法：填 true 后，用经过 Surge 的浏览器登录并访问 https://www.nodeseek.com/board；收到 Cookie 已保存通知后，可改 false。\n取值示例：\n· true：允许自动抓取和更新 Cookie\n· false：关闭抓取，已保存 Cookie 不删除\n注意事项：须开启 Surge 脚本与 MITM 并信任证书；抓取不代表登录态一定有效，遇网站验证请先在浏览器完成。\n\n【签到执行时间】\n功能说明：设置每天自动签到的执行时刻。\n配置方法：填写五段 Cron，仅支持“分钟 小时 * * *”，分钟 0–59、小时 0–23。\n取值示例：\n· 0 8 * * *：每天 08:00（默认）\n· 30 7 * * *：每天 07:30\n· 5 0 * * *：每天 00:05\n注意事项：时间按设备时区；不支持列表、范围或每隔几分钟执行。后台唤醒受 iOS 调度限制，不保证绝对准点。\n\n【开启失败通知】\n功能说明：控制签到失败、未配置 Cookie、登录失效、网络异常及网站拒绝请求时的本机通知。\n配置方法：填写 true 开启，false 关闭；默认开启。\n取值示例：\n· true：签到失败时发送 Surge 通知\n· false：失败时静默，仍保存本机失败状态\n注意事项：新签到成功与首次保存或切换 Cookie 的通知不受此开关影响；已签到、重复调度不重复通知。须允许 Surge 系统通知权限。\n\n【手动填写Cookie】\n功能说明：直接在本栏粘贴完整单行 Cookie，供签到使用。\n配置方法：填写浏览器复制的完整 Cookie 请求头内容，不要只填写某一段；留空或填 - 时使用自动抓取值。\n取值示例：\n· -：使用自动抓取 Cookie（默认）\n· 留空：同样使用自动抓取 Cookie\n注意事项：手动填写值优先于自动抓取值；不要加入换行、双引号或模块配置文本。Cookie 可能受浏览器和网站验证绑定，失败时建议重新登录抓取。此值由 Surge 保存在模块参数，不会写入本模块源码、日志或通知，勿分享含真实值的截图或参数。\n\n————\n仅单账号，使用最后抓取或手动指定的登录态；固定奖励模式，具体鸡腿数以网站返回为准。Cookie 只用于 www.nodeseek.com，不跟随跳转、不重放失败 POST、不上传第三方。按 Cookie 登录态指纹与北京时间日期，每账号每天最多自动执行一次；失败不自动重试，不提供手动签到入口。首次 GET 仅 record 为 null 时尝试无 body POST，业务 success 为 true 后再次 GET 查到非空记录才报告成功。网站接口、Cookie 有效期及验证策略由 NodeSeek 决定，不保证长期无人值守。
+
+[Script]
+NS鸡腿自动签到 = type=cron,cronexp="{{{签到执行时间}}}",wake-system=true,script-path=https://raw.githubusercontent.com/zhiaon/Modules/main/surge_scripts/nodeseek-checkin.js,timeout=60,argument="auto|{{{开启自动签到}}}|{{{开启Cookie抓取}}}|{{{签到执行时间}}}|{{{开启失败通知}}}|{{{手动填写Cookie}}}",script-update-interval=86400
+NS鸡腿抓取Cookie = type=http-response,pattern=^https:\/\/www\.nodeseek\.com\/api\/attendance\/board\?page=[1-9]\d*$,requires-body=true,script-path=https://raw.githubusercontent.com/zhiaon/Modules/main/surge_scripts/nodeseek-checkin.js,timeout=5,argument="capture|{{{开启自动签到}}}|{{{开启Cookie抓取}}}|{{{签到执行时间}}}|{{{开启失败通知}}}|{{{手动填写Cookie}}}",script-update-interval=86400
+
+[MITM]
+hostname = %APPEND% www.nodeseek.com
