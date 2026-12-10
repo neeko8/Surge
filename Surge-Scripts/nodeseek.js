@@ -1,420 +1,749 @@
 
-/*
- * NodeSeek 多账号签到（始终通知版）
+/**
+ * NodeSeek V3 多账号自动签到
+ *
  * 功能：
- * 1. UID 多账号 Cookie 管理
- * 2. 自动抓取和更新 Cookie
- * 3. 固定签到 / 随机签到
- * 4. 每日去重及执行锁
- * 5. 自动签到任务无论结果如何均发送通知
+ * - UID 多账号管理
+ * - Cookie 自动抓取及更新
+ * - 手动 Cookie 优先
+ * - 固定签到 / 随机签到
+ * - GET → POST → GET 签到验证
+ * - 每日执行去重
+ * - 任务执行锁
+ * - 单账号异常隔离
+ * - 任务超时控制
+ * - 保留真实签到结果
+ * - 自动签到始终通知
+ * - 通知仅显示用户名
  */
 
 (function () {
     'use strict';
 
-    var origin = 'https://www.nodeseek.com';
-    var page = origin + '/board';
-    var board = origin + '/api/attendance/board?page=1';
+    // ==================================================
+    // 1. 全局配置
+    // ==================================================
 
-    var prefix = 'minis_nodeseek_v2_';
+    const CONFIG = {
+        VERSION: '3.0',
+        ORIGIN: 'https://www.nodeseek.com',
+        PAGE: 'https://www.nodeseek.com/board',
+        BOARD: 'https://www.nodeseek.com/api/attendance/board?page=1',
 
-    var keys = {
-        auth: prefix + 'auth_uid_map',
-        state: prefix + 'state_uid_map',
-        daily: prefix + 'daily',
-        lock: prefix + 'lock'
+        PREFIX: 'minis_nodeseek_v2_',
+
+        // Surge 模块总超时为 120 秒
+        // 内部预留 10 秒用于通知及退出
+        TASK_TIMEOUT: 110000,
+
+        // HTTP 请求超时
+        HTTP_TIMEOUT: 12,
+        REQUEST_TIMEOUT: 15000,
+
+        // 多账号之间的执行间隔
+        ACCOUNT_DELAY: 3000,
+
+        // 执行锁有效时间
+        LOCK_TTL: 180000,
+
+        // 单账号最多执行三次 HTTP 请求
+        ACCOUNT_BUDGET: 45000,
+
+        FALLBACK_UA:
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) ' +
+            'AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'
     };
 
-    var fallbackUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+    const KEYS = {
+        AUTH: CONFIG.PREFIX + 'auth_uid_map',
+        STATE: CONFIG.PREFIX + 'state_uid_map',
+        DAILY: CONFIG.PREFIX + 'daily',
+        LOCK: CONFIG.PREFIX + 'lock'
+    };
 
-    var isHTTP = typeof $request !== 'undefined';
-    var ended = false;
-    var cfg;
+    const START_TIME = Date.now();
 
-    // ========================================
-    // 1. 基础工具函数
-    // ========================================
+    const DEADLINE =
+        START_TIME + CONFIG.TASK_TIMEOUT;
+
+    const IS_HTTP =
+        typeof $request !== 'undefined';
+
+    let ended = false;
+    let cfg = null;
+
+
+    // ==================================================
+    // 2. 公共工具函数
+    // ==================================================
 
     function has(obj, key) {
-        return Object.prototype.hasOwnProperty.call(obj, key);
+        return Object.prototype.hasOwnProperty.call(
+            obj,
+            key
+        );
     }
 
-    function object(v) {
-        return v !== null &&
-            typeof v === 'object' &&
-            !Array.isArray(v);
+    function isObject(value) {
+        return value !== null &&
+            typeof value === 'object' &&
+            !Array.isArray(value);
     }
 
-    function error(code, msg) {
-        var e = new Error(msg);
-        e.nsCode = code;
-        return e;
+    function createError(code, message) {
+        const error = new Error(message);
+        error.nsCode = code;
+        return error;
     }
 
-    function read(key) {
-        try {
-            var raw = $persistentStore.read(key);
-            return raw ? JSON.parse(raw) : null;
-        } catch (e) {
-            return null;
-        }
+    function failureResult(error, fallback) {
+        return {
+            status: 'failed',
+            code: error && error.nsCode
+                ? error.nsCode
+                : 'internal_error',
+
+            message: error && error.nsCode
+                ? error.message
+                : fallback || '脚本执行异常'
+        };
     }
 
-    function write(key, val) {
-        try {
-            return $persistentStore.write(
-                JSON.stringify(val),
-                key
-            ) === true;
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function map(key) {
-        var value = read(key);
-        return object(value) ? value : {};
-    }
-
-    function delay(ms) {
-        return new Promise(function (resolve) {
+    function sleep(ms) {
+        return new Promise(resolve => {
             setTimeout(resolve, ms);
         });
     }
 
     function dayCN() {
         return new Date(
-            Date.now() + 28800000
+            Date.now() + 8 * 3600000
         ).toISOString().slice(0, 10);
     }
 
-    function failureResult(e, fallback) {
-        return {
-            status: 'failed',
-            code: e && e.nsCode || 'internal_error',
-            message: e && e.nsCode
-                ? e.message
-                : fallback
-        };
+    function elapsed() {
+        return (
+            (Date.now() - START_TIME) / 1000
+        ).toFixed(1);
     }
 
-    // 统一通知函数
-    function notify(body) {
-        console.log('[NodeSeek] ' + body);
+    function remainingTime() {
+        return Math.max(
+            0,
+            DEADLINE - Date.now()
+        );
+    }
+
+
+    // ==================================================
+    // 3. 日志及通知
+    // ==================================================
+
+    function log(message, level = 'INFO') {
+        const time = new Date()
+            .toLocaleTimeString();
+
+        console.log(
+            '[NodeSeek]' +
+            '[' + time + ']' +
+            '[' + level + '] ' +
+            message
+        );
+    }
+
+    function notify(message) {
+        log('通知内容：\n' + message);
 
         try {
             $notification.post(
                 'NodeSeek 鸡腿签到',
                 '',
-                body,
-                { url: page }
+                message,
+                {
+                    url: CONFIG.PAGE
+                }
             );
-        } catch (e) {
-            console.log('[NodeSeek] 通知发送异常');
+        } catch (error) {
+            log('通知发送异常', 'ERROR');
         }
     }
 
-    function done(result) {
+    function finish(result) {
         if (ended) return;
 
         ended = true;
 
-        $done(isHTTP ? {} : (result || {}));
+        $done(
+            IS_HTTP
+                ? {}
+                : result || {}
+        );
     }
 
-    // ========================================
-    // 2. 模块参数解析
-    // ========================================
 
-    function bool(s, label) {
-        if (s === 'true') return true;
-        if (s === 'false') return false;
+    // ==================================================
+    // 4. 持久化存储
+    // ==================================================
 
-        throw error(
+    const Store = {
+
+        read(key) {
+            let raw;
+
+            try {
+                raw = $persistentStore.read(key);
+            } catch (error) {
+                throw createError(
+                    'storage_read_failed',
+                    '本地存储读取失败：' + key
+                );
+            }
+
+            // 数据不存在
+            if (
+                raw === null ||
+                raw === undefined ||
+                raw === ''
+            ) {
+                return null;
+            }
+
+            // 数据损坏时不允许当作空数据处理
+            try {
+                return JSON.parse(raw);
+            } catch (error) {
+                throw createError(
+                    'storage_corrupted',
+                    '本地存储数据损坏：' + key
+                );
+            }
+        },
+
+        write(key, value) {
+            try {
+                return $persistentStore.write(
+                    JSON.stringify(value),
+                    key
+                ) === true;
+            } catch (error) {
+                log(
+                    '本地存储写入失败：' + key,
+                    'ERROR'
+                );
+
+                return false;
+            }
+        },
+
+        map(key) {
+            const value = this.read(key);
+
+            if (value === null) {
+                return Object.create(null);
+            }
+
+            if (!isObject(value)) {
+                throw createError(
+                    'storage_corrupted',
+                    '本地存储结构异常：' + key
+                );
+            }
+
+            return Object.assign(
+                Object.create(null),
+                value
+            );
+        }
+    };
+
+
+    // ==================================================
+    // 5. 模块参数解析
+    // ==================================================
+
+    function parseBoolean(value, label) {
+        if (value === 'true') {
+            return true;
+        }
+
+        if (value === 'false') {
+            return false;
+        }
+
+        throw createError(
             'bad_config',
             label + '仅支持 true 或 false'
         );
     }
 
-    function argumentsForRun() {
+    function parseArguments() {
 
-        var p = String(
+        const args = String(
             typeof $argument === 'string'
                 ? $argument
                 : ''
         ).split('|');
 
-        if (p.length < 7) {
-            throw error(
+        if (args.length < 7) {
+            throw createError(
                 'bad_config',
-                '模块参数不完整，请检查模块编辑页'
+                '模块参数不完整，请检查模块配置'
             );
         }
 
-        var c = {
-            mode: p[0],
-            auto: bool(p[1].trim(), '开启自动签到'),
-            capture: bool(p[2].trim(), '开启Cookie抓取'),
-            time: p[3].trim().replace(/\s+/g, ' '),
-            notifyFail: bool(p[4].trim(), '开启失败通知'),
-            random: bool(p[5].trim(), '随机签到'),
-            manual: p.slice(6).join('|').trim()
+        const c = {
+            mode: args[0],
+
+            auto: parseBoolean(
+                args[1].trim(),
+                '开启自动签到'
+            ),
+
+            capture: parseBoolean(
+                args[2].trim(),
+                '开启Cookie抓取'
+            ),
+
+            time: args[3]
+                .trim()
+                .replace(/\s+/g, ' '),
+
+            notifyFail: parseBoolean(
+                args[4].trim(),
+                '开启失败通知'
+            ),
+
+            random: parseBoolean(
+                args[5].trim(),
+                '随机签到'
+            ),
+
+            manual: args
+                .slice(6)
+                .join('|')
+                .trim()
         };
 
-        if (!/^(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* \*$/.test(c.time)) {
-            throw error(
+        // 保留原版每日固定时间执行限制
+        if (
+            !/^(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* \*$/
+                .test(c.time)
+        ) {
+            throw createError(
                 'bad_config',
-                '签到执行时间须为每日一次，例如 15 8 * * *'
+                '签到时间须为每日一次，例如 15 8 * * *'
             );
         }
 
-        if (c.mode !== 'auto' && c.mode !== 'capture') {
-            throw error(
+        if (
+            c.mode !== 'auto' &&
+            c.mode !== 'capture'
+        ) {
+            throw createError(
                 'bad_config',
                 '脚本入口无效'
             );
         }
 
-        if (c.manual === '-' || c.manual === '""') {
+        if (
+            c.manual === '-' ||
+            c.manual === '""'
+        ) {
             c.manual = '';
         }
 
         return c;
     }
 
-    // ========================================
-    // 3. Cookie 和 User-Agent 管理
-    // ========================================
 
-    function safeUA(s) {
-        return typeof s === 'string' &&
-            s.length > 0 &&
-            s.length <= 1024 &&
-            !/[\r\n\x00]/.test(s);
+    // ==================================================
+    // 6. Cookie 及 User-Agent 工具
+    // ==================================================
+
+    function validUA(value) {
+        return typeof value === 'string' &&
+            value.length > 0 &&
+            value.length <= 1024 &&
+            !/[\r\n\x00]/.test(value);
     }
 
-    function getHeader(h, name) {
+    function getHeader(headers, name) {
 
-        if (!h || typeof h !== 'object') {
+        if (
+            !headers ||
+            typeof headers !== 'object'
+        ) {
             return '';
         }
 
-        if (Array.isArray(h)) {
-            return h.filter(function (x) {
-                return x &&
-                    String(x.field).toLowerCase() === name;
-            }).map(function (x) {
-                return String(x.value);
-            }).join('; ');
+        name = name.toLowerCase();
+
+        if (Array.isArray(headers)) {
+
+            return headers
+                .filter(item =>
+                    item &&
+                    String(item.field)
+                        .toLowerCase() === name
+                )
+                .map(item =>
+                    String(item.value)
+                )
+                .join('; ');
         }
 
-        var k = Object.keys(h).filter(function (x) {
-            return x.toLowerCase() === name;
-        })[0];
+        const key = Object.keys(headers)
+            .find(item =>
+                item.toLowerCase() === name
+            );
 
-        if (!k) return '';
+        if (!key) return '';
 
-        return Array.isArray(h[k])
-            ? h[k].join('; ')
-            : String(h[k] || '');
+        return Array.isArray(headers[key])
+            ? headers[key].join('; ')
+            : String(headers[key] || '');
     }
 
-    function cookieTag(s) {
+    /**
+     * 保留 V2 Cookie 指纹计算方式
+     */
+    function fingerprint(value) {
 
-        var x = 2166136261;
-        var y = 5381;
+        let x = 2166136261;
+        let y = 5381;
 
-        for (var n = 0; n < s.length; n++) {
+        for (
+            let i = 0;
+            i < value.length;
+            i++
+        ) {
+            const code = value.charCodeAt(i);
 
-            var code = s.charCodeAt(n);
+            x = Math.imul(
+                x ^ code,
+                16777619
+            ) >>> 0;
 
-            x = Math.imul(x ^ code, 16777619) >>> 0;
-            y = ((y * 33) ^ code) >>> 0;
+            y = (
+                (y * 33) ^ code
+            ) >>> 0;
         }
 
         return x.toString(16) +
             '-' +
             y.toString(16) +
             '-' +
-            s.length;
+            value.length;
     }
 
-    function credentials(raw) {
+    function parseCookie(raw) {
 
-        var cookie = typeof raw === 'string'
-            ? raw.trim().replace(/^cookie\s*:\s*/i, '')
-            : '';
+        const cookie =
+            typeof raw === 'string'
+                ? raw.trim()
+                    .replace(/^cookie\s*:\s*/i, '')
+                : '';
 
         if (
             !cookie ||
             cookie.length > 16384 ||
             /[\r\n\x00]/.test(cookie)
         ) {
-            throw error(
+            throw createError(
                 'bad_cookie',
-                'Cookie 格式无效：请使用完整单行请求头'
+                'Cookie 格式无效'
             );
         }
 
-        var parts = cookie.split(';').map(function (s) {
-            return s.trim();
-        }).filter(Boolean);
+        const parts = cookie
+            .split(';')
+            .map(item => item.trim())
+            .filter(Boolean);
+
+        const invalid = parts.some(
+            item =>
+                !/^[^=;,\s]+=[^;\r\n]*$/
+                    .test(item)
+        );
+
+        const hasValue = parts.some(
+            item =>
+                item.indexOf('=') <
+                item.length - 1
+        );
 
         if (
             !parts.length ||
-            parts.some(function (s) {
-                return !/^[^=;,\s]+=[^;\r\n]*$/.test(s);
-            }) ||
-            !parts.some(function (s) {
-                return s.indexOf('=') < s.length - 1;
-            })
+            invalid ||
+            !hasValue
         ) {
-            throw error(
+            throw createError(
                 'bad_cookie',
                 'Cookie 内容无效'
             );
         }
 
-        var stable = parts.filter(function (s) {
-            return /^(?:smac|session)=.+$/.test(s);
-        });
+        // 优先使用 session、smac 计算指纹
+        const stable = parts.filter(
+            item =>
+                /^(?:session|smac)=.+$/
+                    .test(item)
+        );
+
+        const source = (
+            stable.length
+                ? stable
+                : parts
+        )
+            .slice()
+            .sort()
+            .join(';');
 
         return {
             cookie: cookie,
-            tag: cookieTag(
-                (stable.length ? stable : parts)
-                    .slice()
-                    .sort()
-                    .join(';')
-            )
+            tag: fingerprint(source)
         };
     }
 
-    // ========================================
-    // 4. 获取所有已保存账号
-    // ========================================
 
-    function savedAccounts(c) {
+    // ==================================================
+    // 7. 多账号管理
+    // ==================================================
 
-        var stored = map(keys.auth);
-        var output = [];
-        var seen = Object.create(null);
+    function loadAccounts(c) {
 
-        // 手动 Cookie 优先
-        if (c.manual) {
+        const stored = Store.map(KEYS.AUTH);
 
-            c.manual.split('|||')
-                .map(function (s) {
-                    return s.trim();
-                })
-                .filter(Boolean)
-                .forEach(function (s, i) {
+        const accounts = [];
 
-                    var eq = s.indexOf('=');
-                    var semi = s.indexOf(';');
-                    var alias = '';
-                    var raw = s;
+        const seen = Object.create(null);
 
-                    if (
-                        eq > 0 &&
-                        (semi < 0 || eq < semi)
-                    ) {
+        function add(account) {
 
-                        var first = s.slice(0, eq).trim();
-
-                        if (!/^(?:smac|session|cf_clearance|__cf_bm|_ga|_gid|pjwt|hmti_|colorscheme)$/i.test(first)) {
-
-                            alias = first;
-                            raw = s.slice(eq + 1).trim();
-                        }
-                    }
-
-                    var v = credentials(raw);
-                    var key = 'manual_' + (alias || v.tag);
-
-                    if (seen[key]) return;
-
-                    seen[key] = true;
-
-                    var ua = fallbackUA;
-
-                    Object.keys(stored).forEach(function (k) {
-
-                        if (
-                            stored[k] &&
-                            stored[k].tag === v.tag &&
-                            safeUA(stored[k].ua)
-                        ) {
-                            ua = stored[k].ua;
-                        }
-                    });
-
-                    output.push({
-                        key: key,
-                        name: alias || ('手动#' + (i + 1)),
-                        uid: '',
-                        cookie: v.cookie,
-                        tag: v.tag,
-                        ua: ua
-                    });
-                });
-
-            if (output.length) return output;
-        }
-
-        // 读取自动保存的 UID 账号
-        Object.keys(stored).forEach(function (k) {
-
-            var a = stored[k];
-
-            if (!a || typeof a.cookie !== 'string') {
+            if (seen[account.key]) {
                 return;
             }
 
-            var v = credentials(a.cookie);
-            var key = a.key || k;
+            seen[account.key] = true;
 
-            if (seen[key]) return;
+            accounts.push(account);
+        }
 
-            seen[key] = true;
+        // ----------------------------------------------
+        // 7.1 手动 Cookie 优先
+        // ----------------------------------------------
 
-            output.push({
-                key: key,
-                name: a.name || ('账号#' + (output.length + 1)),
-                uid: a.uid || '',
-                cookie: v.cookie,
-                tag: v.tag,
-                ua: safeUA(a.ua) ? a.ua : fallbackUA
+        if (c.manual) {
+
+            const items = c.manual
+                .split('|||')
+                .map(item => item.trim())
+                .filter(Boolean);
+
+            items.forEach((item, index) => {
+
+                let alias = '';
+                let raw = item;
+
+                const eq = item.indexOf('=');
+                const semi = item.indexOf(';');
+
+                if (
+                    eq > 0 &&
+                    (semi < 0 || eq < semi)
+                ) {
+
+                    const first = item
+                        .slice(0, eq)
+                        .trim();
+
+                    const knownCookie =
+                        /^(?:smac|session|cf_clearance|__cf_bm|_ga|_gid|pjwt|hmti_|colorscheme)$/i
+                            .test(first);
+
+                    if (!knownCookie) {
+                        alias = first;
+
+                        raw = item
+                            .slice(eq + 1)
+                            .trim();
+                    }
+                }
+
+                const name =
+                    alias ||
+                    '手动#' + (index + 1);
+
+                try {
+
+                    const value =
+                        parseCookie(raw);
+
+                    let ua = CONFIG.FALLBACK_UA;
+
+                    // 尝试复用之前保存的 UA
+                    Object.keys(stored)
+                        .forEach(key => {
+
+                            const account =
+                                stored[key];
+
+                            if (
+                                account &&
+                                account.tag === value.tag &&
+                                validUA(account.ua)
+                            ) {
+                                ua = account.ua;
+                            }
+                        });
+
+                    add({
+                        key: 'manual_' +
+                            (alias || value.tag),
+
+                        name: name,
+                        uid: '',
+                        cookie: value.cookie,
+                        tag: value.tag,
+                        ua: ua
+                    });
+
+                } catch (error) {
+
+                    // 单账号异常隔离
+                    add({
+                        key: 'manual_' +
+                            (
+                                alias ||
+                                'invalid_' + index
+                            ),
+
+                        name: name,
+                        uid: '',
+                        invalid: true,
+
+                        error: failureResult(
+                            error,
+                            'Cookie 格式无效'
+                        )
+                    });
+                }
             });
+
+            if (accounts.length) {
+
+                log(
+                    '使用手动 Cookie，共 ' +
+                    accounts.length +
+                    ' 个账号'
+                );
+
+                return accounts;
+            }
+        }
+
+        // ----------------------------------------------
+        // 7.2 读取本地 UID 账号
+        // ----------------------------------------------
+
+        Object.keys(stored).forEach(key => {
+
+            const account = stored[key];
+
+            if (!isObject(account)) {
+                return;
+            }
+
+            const base = {
+                key: account.key || key,
+
+                name: account.name ||
+                    (
+                        '账号#' +
+                        (accounts.length + 1)
+                    ),
+
+                uid: account.uid || '',
+
+                ua: validUA(account.ua)
+                    ? account.ua
+                    : CONFIG.FALLBACK_UA
+            };
+
+            try {
+
+                const value = parseCookie(
+                    account.cookie
+                );
+
+                add({
+                    ...base,
+                    cookie: value.cookie,
+                    tag: value.tag
+                });
+
+            } catch (error) {
+
+                // 一个 Cookie 损坏，不影响其他账号
+                add({
+                    ...base,
+                    invalid: true,
+
+                    error: failureResult(
+                        error,
+                        'Cookie 格式无效'
+                    )
+                });
+            }
         });
 
-        if (!output.length) {
-            throw error(
+        if (!accounts.length) {
+            throw createError(
                 'no_cookie',
-                '尚无 Cookie：请访问个人设置页抓取 Cookie，或手动填写'
+                '尚无 Cookie，请访问个人设置页重新抓取'
             );
         }
 
-        return output;
+        log(
+            '读取本地账号，共 ' +
+            accounts.length +
+            ' 个'
+        );
+
+        return accounts;
     }
 
-    // ========================================
-    // 5. Cookie 自动抓取
-    // ========================================
+
+    // ==================================================
+    // 8. Cookie 自动抓取
+    // ==================================================
 
     function capture(c) {
 
-        if (!c.capture) return;
+        if (!c.capture) {
+            return;
+        }
 
-        var r = $request;
-        var u = String(r && r.url || '');
+        const request = $request;
+
+        const url = String(
+            request && request.url || ''
+        );
+
+        const match = url.match(
+            /^https:\/\/www\.nodeseek\.com\/api\/account\/getInfo\/(\d+)\?/i
+        );
 
         if (
-            !r ||
-            !/^GET$/i.test(String(r.method || '')) ||
-            !/^https:\/\/www\.nodeseek\.com\/api\/account\/getInfo\/\d+\?/i.test(u) ||
-            !/(?:[?&])signature=1(?:&|$)/.test(u) ||
-            !/(?:[?&])phone=1(?:&|$)/.test(u)
+            !request ||
+            !/^GET$/i.test(
+                String(request.method || '')
+            ) ||
+            !match ||
+            !/(?:[?&])signature=1(?:&|$)/
+                .test(url) ||
+            !/(?:[?&])phone=1(?:&|$)/
+                .test(url)
         ) {
             return;
         }
@@ -426,768 +755,1442 @@
             return;
         }
 
-        var code = Number(
-            $response.status || $response.statusCode
+        const status = Number(
+            $response.status ||
+            $response.statusCode
         );
 
-        if (!(code >= 200 && code < 300)) {
+        if (
+            status < 200 ||
+            status >= 300 ||
+            !Number.isFinite(status)
+        ) {
             return;
         }
 
-        var body;
+        let body;
 
         try {
-            body = JSON.parse($response.body);
-        } catch (e) {
+            body = JSON.parse(
+                $response.body
+            );
+        } catch (error) {
             return;
         }
 
         if (
             !body ||
             body.success !== true ||
-            !object(body.detail)
+            !isObject(body.detail)
         ) {
             return;
         }
 
-        var uid = body.detail.member_id == null
-            ? ''
-            : String(body.detail.member_id).trim();
+        const uid =
+            body.detail.member_id == null
+                ? ''
+                : String(
+                    body.detail.member_id
+                ).trim();
 
-        var name = body.detail.member_name == null
-            ? ''
-            : String(body.detail.member_name).trim();
+        const name =
+            body.detail.member_name == null
+                ? ''
+                : String(
+                    body.detail.member_name
+                ).trim();
 
         if (!uid) return;
 
-        var raw = getHeader(r.headers, 'cookie');
-        var ua = getHeader(r.headers, 'user-agent');
-        var v;
+        // 检查 URL 中的 UID 与响应 UID 是否一致
+        if (match[1] !== uid) {
 
-        if (!raw || !safeUA(ua)) return;
+            log(
+                '抓取接口 UID 不一致，忽略本次抓取',
+                'WARN'
+            );
 
-        try {
-            v = credentials(raw);
-        } catch (e) {
             return;
         }
 
-        var key = 'uid_' + uid;
-        var accounts = map(keys.auth);
-        var previous = accounts[key];
+        const raw = getHeader(
+            request.headers,
+            'cookie'
+        );
 
-        name = name || 'UID:' + uid;
+        const ua = getHeader(
+            request.headers,
+            'user-agent'
+        );
 
-        // Cookie 未发生变化，不重复通知
+        if (
+            !raw ||
+            !validUA(ua)
+        ) {
+            return;
+        }
+
+        let value;
+
+        try {
+            value = parseCookie(raw);
+        } catch (error) {
+            log(
+                '抓取到无效 Cookie',
+                'WARN'
+            );
+
+            return;
+        }
+
+        const key = 'uid_' + uid;
+
+        const accounts = Store.map(
+            KEYS.AUTH
+        );
+
+        const previous = accounts[key];
+
+        const username = name || 'UID:' + uid;
+
+        // Cookie、UA、用户名均未变化
+        // 不重复保存，不重复通知
         if (
             previous &&
-            previous.cookie === v.cookie &&
+            previous.cookie === value.cookie &&
             previous.ua === ua &&
-            previous.name === name
+            previous.name === username
         ) {
+            log(
+                username +
+                '：Cookie 未变化'
+            );
+
             return;
         }
 
         accounts[key] = {
             key: key,
             uid: uid,
-            name: name,
-            cookie: v.cookie,
-            tag: v.tag,
+            name: username,
+            cookie: value.cookie,
+            tag: value.tag,
             ua: ua,
             at: Date.now()
         };
 
-        if (!write(keys.auth, accounts)) {
-
-            if (c.notifyFail) {
-                notify(
-                    'Cookie 抓取失败\n' +
-                    'Surge 本地存储写入失败'
-                );
-            }
-
-            return;
+        if (
+            !Store.write(
+                KEYS.AUTH,
+                accounts
+            )
+        ) {
+            throw createError(
+                'storage_failed',
+                'Cookie 保存失败'
+            );
         }
 
+        const action = previous
+            ? '已更新账号：'
+            : '已收录账号：';
+
         notify(
-            (previous ? '已更新账号：' : '已收录新账号：') +
-            name +
-            '（UID: ' + uid + '）\n' +
-            '当前共保存 ' +
+            action + username +
+            '\n当前共保存 ' +
             Object.keys(accounts).length +
             ' 个账号'
         );
     }
 
-    // ========================================
-    // 6. 签到执行锁
-    // ========================================
 
-    function acquire() {
+    // ==================================================
+    // 9. 执行锁管理
+    // ==================================================
 
-        var now = Date.now();
-        var old = read(keys.lock);
+    const Lock = {
 
-        if (
-            old &&
-            Number.isFinite(old.until) &&
-            old.until > now &&
-            old.until < now + 180000
-        ) {
-            return null;
-        }
+        acquire() {
 
-        var lock = {
-            owner: now + '-' +
-                Math.random().toString(36).slice(2),
-            until: now + 180000
-        };
+            const now = Date.now();
 
-        if (!write(keys.lock, lock)) {
-            throw error(
-                'storage_failed',
-                '无法写入执行锁，未发送签到请求'
+            const old = Store.map(
+                KEYS.LOCK
             );
-        }
 
-        var check = read(keys.lock);
+            if (
+                Number.isFinite(old.until) &&
+                old.until > now
+            ) {
 
-        return check && check.owner === lock.owner
-            ? lock
-            : null;
-    }
-
-    function owns(lock) {
-
-        var current = read(keys.lock);
-
-        return current &&
-            current.owner === lock.owner &&
-            current.until > Date.now();
-    }
-
-    function release(lock) {
-
-        var current = read(keys.lock);
-
-        if (current && current.owner === lock.owner) {
-
-            write(keys.lock, {
-                owner: '',
-                until: 0
-            });
-        }
-    }
-
-    // ========================================
-    // 7. HTTP 网络请求
-    // ========================================
-
-    function request(account, lock, method, url) {
-
-        return new Promise(function (resolve, reject) {
-
-            var finished = false;
-
-            var timer = setTimeout(function () {
-
-                finish(error(
-                    'network_timeout',
-                    '请求超时，结果未确认，未自动重试'
-                ));
-
-            }, 15000);
-
-            function finish(e, data) {
-
-                if (finished || ended) return;
-
-                finished = true;
-
-                clearTimeout(timer);
-
-                if (e) {
-                    reject(e);
-                } else {
-                    resolve(data);
+                if (
+                    old.until >
+                    now + CONFIG.LOCK_TTL
+                ) {
+                    throw createError(
+                        'lock_invalid',
+                        '本地执行锁时间异常'
+                    );
                 }
+
+                return null;
             }
+
+            const lock = {
+                owner:
+                    now +
+                    '-' +
+                    Math.random()
+                        .toString(36)
+                        .slice(2),
+
+                until:
+                    now + CONFIG.LOCK_TTL
+            };
+
+            if (
+                !Store.write(
+                    KEYS.LOCK,
+                    lock
+                )
+            ) {
+                throw createError(
+                    'storage_failed',
+                    '无法写入任务执行锁'
+                );
+            }
+
+            const check = Store.map(
+                KEYS.LOCK
+            );
+
+            return check.owner === lock.owner
+                ? lock
+                : null;
+        },
+
+        owns(lock) {
+
+            const current = Store.map(
+                KEYS.LOCK
+            );
+
+            return current.owner === lock.owner &&
+                Number.isFinite(current.until) &&
+                current.until > Date.now();
+        },
+
+        assert(lock) {
+
+            if (!this.owns(lock)) {
+                throw createError(
+                    'lock_lost',
+                    '执行锁已失效，停止发送请求'
+                );
+            }
+        },
+
+        release(lock) {
 
             try {
 
-                var fn = $httpClient[method.toLowerCase()];
+                const current = Store.map(
+                    KEYS.LOCK
+                );
 
-                if (typeof fn !== 'function') {
-
-                    return finish(error(
-                        'api_unavailable',
-                        'Surge 不支持该 HTTP 方法'
-                    ));
+                if (
+                    current.owner !== lock.owner
+                ) {
+                    return true;
                 }
 
-                fn.call($httpClient, {
-
-                    url: url,
-
-                    headers: {
-                        Cookie: account.cookie,
-                        'User-Agent': account.ua,
-                        Origin: origin,
-                        Referer: page,
-                        Accept: 'application/json'
-                    },
-
-                    timeout: 12,
-
-                    'auto-redirect': false,
-                    'auto-cookie': false
-
-                }, function (err, response, body) {
-
-                    if (finished || ended) return;
-
-                    if (!owns(lock)) {
-
-                        return finish(error(
-                            'lock_lost',
-                            '执行锁已失效，结果未确认'
-                        ));
+                const ok = Store.write(
+                    KEYS.LOCK,
+                    {
+                        owner: '',
+                        until: 0
                     }
+                );
 
-                    if (err) {
+                if (!ok) {
+                    log(
+                        '执行锁释放失败',
+                        'WARN'
+                    );
+                }
 
-                        return finish(error(
-                            'network_error',
-                            '网络请求失败，结果未确认，未自动重试'
-                        ));
-                    }
+                return ok;
 
-                    finish(null, {
-                        status: Number(
-                            response &&
-                            (response.status || response.statusCode)
-                        ),
-                        body: body
-                    });
-                });
+            } catch (error) {
 
-            } catch (e) {
+                log(
+                    '执行锁释放异常',
+                    'WARN'
+                );
 
-                finish(error(
-                    'network_error',
-                    '无法发送网络请求，未自动重试'
-                ));
+                return false;
             }
-        });
+        }
+    };
+
+
+    // ==================================================
+    // 10. HTTP 请求封装
+    // ==================================================
+
+    function httpRequest(
+        account,
+        lock,
+        method,
+        url
+    ) {
+
+        return new Promise(
+            (resolve, reject) => {
+
+                // 所有请求发送前检查执行锁
+                try {
+
+                    Lock.assert(lock);
+
+                    if (
+                        remainingTime() <= 1000
+                    ) {
+                        throw createError(
+                            'task_timeout',
+                            '任务剩余时间不足，停止发送请求'
+                        );
+                    }
+
+                } catch (error) {
+                    reject(error);
+                    return;
+                }
+
+                let finished = false;
+
+                const timeout = Math.min(
+                    CONFIG.REQUEST_TIMEOUT,
+                    remainingTime()
+                );
+
+                const timer = setTimeout(
+                    () => {
+
+                        complete(
+                            createError(
+                                'network_timeout',
+                                '请求超时，结果未确认，未自动重试'
+                            )
+                        );
+
+                    },
+                    timeout
+                );
+
+                function complete(error, data) {
+
+                    if (
+                        finished ||
+                        ended
+                    ) {
+                        return;
+                    }
+
+                    finished = true;
+
+                    clearTimeout(timer);
+
+                    if (error) {
+                        reject(error);
+                    } else {
+                        resolve(data);
+                    }
+                }
+
+                try {
+
+                    const fn =
+                        $httpClient[
+                            method.toLowerCase()
+                        ];
+
+                    if (
+                        typeof fn !== 'function'
+                    ) {
+
+                        complete(
+                            createError(
+                                'api_unavailable',
+                                'Surge 不支持该 HTTP 方法'
+                            )
+                        );
+
+                        return;
+                    }
+
+                    log(
+                        account.name +
+                        '：' + method +
+                        ' ' + url
+                    );
+
+                    fn.call(
+                        $httpClient,
+                        {
+                            url: url,
+
+                            headers: {
+                                Cookie: account.cookie,
+
+                                'User-Agent':
+                                    account.ua,
+
+                                Origin:
+                                    CONFIG.ORIGIN,
+
+                                Referer:
+                                    CONFIG.PAGE,
+
+                                Accept:
+                                    'application/json'
+                            },
+
+                            timeout: Math.min(
+                                CONFIG.HTTP_TIMEOUT,
+                                Math.max(
+                                    1,
+                                    Math.floor(
+                                        timeout / 1000
+                                    )
+                                )
+                            ),
+
+                            'auto-redirect': false,
+                            'auto-cookie': false
+                        },
+
+                        (error, response, body) => {
+
+                            if (
+                                finished ||
+                                ended
+                            ) {
+                                return;
+                            }
+
+                            try {
+
+                                // 响应返回后再次检查锁
+                                Lock.assert(lock);
+
+                                if (error) {
+
+                                    complete(
+                                        createError(
+                                            'network_error',
+                                            '网络请求失败，未自动重试'
+                                        )
+                                    );
+
+                                    return;
+                                }
+
+                                const status =
+                                    Number(
+                                        response &&
+                                        (
+                                            response.status ||
+                                            response.statusCode
+                                        )
+                                    );
+
+                                log(
+                                    account.name +
+                                    '：HTTP ' +
+                                    status
+                                );
+
+                                complete(
+                                    null,
+                                    {
+                                        status: status,
+                                        body: body
+                                    }
+                                );
+
+                            } catch (error) {
+                                complete(error);
+                            }
+                        }
+                    );
+
+                } catch (error) {
+
+                    complete(
+                        createError(
+                            'network_error',
+                            '无法发送网络请求'
+                        )
+                    );
+                }
+            }
+        );
     }
 
-    // ========================================
-    // 8. 解析服务器响应
-    // ========================================
 
-    function jsonResponse(r) {
+    // ==================================================
+    // 11. HTTP 响应解析
+    // ==================================================
 
-        var s = r.status;
-        var j;
+    function parseResponse(response) {
 
-        if (s >= 300 && s < 400) {
-            throw error(
+        const status = response.status;
+
+        if (
+            status >= 300 &&
+            status < 400
+        ) {
+            throw createError(
                 'redirect',
-                '接口发生跳转，请重新登录并抓取 Cookie'
+                '接口发生跳转，请重新登录'
             );
         }
 
-        if (s === 401) {
-            throw error(
-                'unauthorized',
-                '登录态失效，请重新登录'
-            );
+        switch (status) {
+
+            case 401:
+                throw createError(
+                    'unauthorized',
+                    '登录态失效，请重新登录'
+                );
+
+            case 403:
+                throw createError(
+                    'forbidden',
+                    '网站拒绝请求或需要安全验证'
+                );
+
+            case 429:
+                throw createError(
+                    'rate_limited',
+                    '请求频率受限，未自动重试'
+                );
         }
 
-        if (s === 403) {
-            throw error(
-                'forbidden',
-                '网站拒绝请求或要求验证，请在浏览器处理'
-            );
-        }
-
-        if (s === 429) {
-            throw error(
-                'rate_limited',
-                '请求频率受限，未自动重试'
-            );
-        }
-
-        if (!(s >= 200 && s < 300)) {
-            throw error(
+        if (
+            !Number.isFinite(status) ||
+            status < 200 ||
+            status >= 300
+        ) {
+            throw createError(
                 'http_error',
                 'HTTP ' +
-                (Number.isFinite(s) ? s : '未知') +
-                '，未自动重试'
+                (
+                    Number.isFinite(status)
+                        ? status
+                        : '未知'
+                )
             );
         }
+
+        let json;
 
         try {
-            j = JSON.parse(r.body);
-        } catch (e) {}
-
-        if (!object(j)) {
-            throw error(
+            json = JSON.parse(
+                response.body
+            );
+        } catch (error) {
+            throw createError(
                 'unknown_response',
-                '接口未返回有效 JSON，结果未确认'
+                '接口未返回有效 JSON'
             );
         }
 
-        return j;
+        if (!isObject(json)) {
+            throw createError(
+                'unknown_response',
+                '接口响应结构异常'
+            );
+        }
+
+        return json;
     }
 
-    function attendanceState(r) {
 
-        var j = jsonResponse(r);
+    // ==================================================
+    // 12. 签到状态解析
+    // ==================================================
 
-        var msg = typeof j.message === 'string'
-            ? j.message
-            : '';
+    function parseAttendance(response) {
 
-        if (/wrong page|未登录|尚未登录|请先登录|登录(?:已)?(?:失效|过期)|not\s+logged\s+in|unauthori[sz]ed|forbidden/i.test(msg)) {
+        const json = parseResponse(
+            response
+        );
 
-            throw error(
+        const message =
+            typeof json.message === 'string'
+                ? json.message
+                : '';
+
+        const loginError =
+            /wrong page|未登录|尚未登录|请先登录|登录(?:已)?(?:失效|过期)|not\s+logged\s+in|unauthori[sz]ed|forbidden/i
+                .test(message);
+
+        if (loginError) {
+            throw createError(
                 'unauthorized',
-                '登录态无效或需要网站验证，请重新登录并抓取 Cookie'
+                '登录态失效或需要网站验证'
             );
         }
 
         if (
-            has(j, 'error') ||
-            has(j, 'errors') ||
-            (has(j, 'success') && typeof j.success !== 'boolean') ||
-            (has(j, 'code') && j.code !== 0 && j.code !== 200)
+            has(json, 'error') ||
+            has(json, 'errors') ||
+            (
+                has(json, 'success') &&
+                typeof json.success !== 'boolean'
+            ) ||
+            (
+                has(json, 'code') &&
+                json.code !== 0 &&
+                json.code !== 200
+            )
         ) {
-            throw error(
+            throw createError(
                 'unknown_response',
-                '状态接口返回错误或未知标记，未发送签到请求'
+                '签到状态接口返回异常'
             );
         }
 
         if (
-            j.success === false ||
-            /\berror\b|\bfail(?:ed|ure)?\b|拒绝|异常|错误|denied|expired|login\s+required/i.test(msg)
+            json.success === false ||
+            /\berror\b|\bfail(?:ed|ure)?\b|拒绝|异常|错误|denied|expired|login\s+required/i
+                .test(message)
         ) {
-            throw error(
+            throw createError(
                 'board_failed',
-                '无法读取签到状态，未发送签到请求'
+                '无法读取签到状态'
             );
         }
 
-        if (!has(j, 'record')) {
-            throw error(
+        if (!has(json, 'record')) {
+            throw createError(
                 'unknown_response',
-                '状态接口缺少签到记录'
+                '签到接口缺少 record 字段'
             );
         }
 
-        if (j.record === null) {
+        // 今日尚未签到
+        if (json.record === null) {
             return {
                 status: 'unclaimed'
             };
         }
 
-        if (!object(j.record)) {
-            throw error(
+        if (!isObject(json.record)) {
+            throw createError(
                 'unknown_response',
                 '无法识别签到记录'
             );
         }
 
-        var g = j.record.gain;
+        const gain = json.record.gain;
 
+        // 今日已经签到
         return {
             status: 'already',
             message: '今日已签到',
-            gain: typeof g === 'number' &&
-                Number.isFinite(g) &&
-                g >= 0
-                ? g
-                : null
+
+            gain:
+                typeof gain === 'number' &&
+                Number.isFinite(gain) &&
+                gain >= 0
+                    ? gain
+                    : null
         };
     }
 
-    function verifyPost(r) {
+    function verifyPost(response) {
 
-        var j = jsonResponse(r);
+        const json = parseResponse(
+            response
+        );
 
         if (
-            j.success === true &&
-            !has(j, 'error') &&
-            !has(j, 'errors')
+            json.success === true &&
+            !has(json, 'error') &&
+            !has(json, 'errors')
         ) {
             return;
         }
 
-        if (j.success === false) {
-
-            throw error(
+        if (json.success === false) {
+            throw createError(
                 'business_failed',
-                '网站拒绝签到请求，请在网站查看原因，未自动重试'
+                '网站拒绝签到请求，未自动重试'
             );
         }
 
-        throw error(
+        throw createError(
             'unknown_response',
             '签到响应无法确认，未自动重试'
         );
     }
 
-    // ========================================
-    // 9. 每日执行记录
-    // ========================================
 
-    function attempted(d, key, today) {
+    // ==================================================
+    // 13. 每日执行记录管理
+    // ==================================================
 
-        return !!(
-            d &&
-            d.day === today &&
-            d.accounts &&
-            has(d.accounts, key)
-        );
-    }
+    const Daily = {
 
-    function mark(key, today) {
+        read(today) {
 
-        var d = read(keys.daily);
-        var entries = Object.create(null);
+            const data = Store.map(
+                KEYS.DAILY
+            );
 
-        if (
-            d &&
-            d.day === today &&
-            object(d.accounts)
-        ) {
+            if (data.day !== today) {
+                return Object.create(null);
+            }
 
-            Object.keys(d.accounts).forEach(function (k) {
-                entries[k] = d.accounts[k];
-            });
+            if (!isObject(data.accounts)) {
+                throw createError(
+                    'storage_corrupted',
+                    '每日执行记录结构异常'
+                );
+            }
+
+            return Object.assign(
+                Object.create(null),
+                data.accounts
+            );
+        },
+
+        attempted(key, today) {
+
+            const accounts =
+                this.read(today);
+
+            return has(
+                accounts,
+                key
+            );
+        },
+
+        mark(key, today) {
+
+            const accounts =
+                this.read(today);
+
+            accounts[key] = Date.now();
+
+            return Store.write(
+                KEYS.DAILY,
+                {
+                    day: today,
+                    at: Date.now(),
+                    accounts: accounts
+                }
+            );
         }
+    };
 
-        entries[key] = Date.now();
 
-        return write(keys.daily, {
-            day: today,
-            at: Date.now(),
-            accounts: entries
-        });
-    }
+    // ==================================================
+    // 14. 签到状态管理
+    // ==================================================
 
-    // ========================================
-    // 10. 单账号签到
-    // ========================================
+    const State = {
 
-    async function signOne(a, lock, today, c) {
+        get(key) {
 
-        var previous = map(keys.state)[a.key];
+            const states = Store.map(
+                KEYS.STATE
+            );
 
-        // 检查本地签到缓存
+            return states[key] || null;
+        },
+
+        isSigned(state, today) {
+
+            return !!(
+                state &&
+                state.day === today &&
+                /^(success|already|cached)$/
+                    .test(state.status)
+            );
+        },
+
+        save(key, result, today) {
+
+            // 不允许 skipped、cached 覆盖真实结果
+            // deferred 表示任务预算不足，尚未请求
+            if (
+                result.status === 'skipped' ||
+                result.status === 'cached' ||
+                result.status === 'deferred'
+            ) {
+                return true;
+            }
+
+            try {
+
+                const states = Store.map(
+                    KEYS.STATE
+                );
+
+                states[key] = {
+                    ...result,
+                    key: key,
+                    day: today,
+                    mode: 'auto',
+                    at: Date.now()
+                };
+
+                return Store.write(
+                    KEYS.STATE,
+                    states
+                );
+
+            } catch (error) {
+
+                log(
+                    '签到状态保存异常',
+                    'ERROR'
+                );
+
+                return false;
+            }
+        }
+    };
+
+
+    // ==================================================
+    // 15. 单账号签到
+    // ==================================================
+
+    async function signOne(
+        account,
+        lock,
+        today,
+        c
+    ) {
+
+        const previous = State.get(
+            account.key
+        );
+
+        // ----------------------------------------------
+        // 15.1 检查已签到缓存
+        // ----------------------------------------------
+
         if (
-            previous &&
-            previous.day === today &&
-            /^(success|already|cached)$/.test(previous.status)
+            State.isSigned(
+                previous,
+                today
+            )
         ) {
-
             return {
                 status: 'cached',
-                message: '今日已签到，未发送请求',
+                message: '今日已签到',
                 gain: previous.gain
             };
         }
 
-        // 检查是否已经运行过
-        if (attempted(read(keys.daily), a.key, today)) {
+        // ----------------------------------------------
+        // 15.2 检查每日执行记录
+        // ----------------------------------------------
+
+        if (
+            Daily.attempted(
+                account.key,
+                today
+            )
+        ) {
+
+            let message = '今日已执行过';
+
+            // 保留并显示首次失败原因
+            if (
+                previous &&
+                previous.day === today &&
+                previous.status === 'failed'
+            ) {
+
+                message =
+                    '今日已执行过，首次失败：' +
+                    previous.message;
+            }
 
             return {
                 status: 'skipped',
-                message: '今日已自动执行过一次，不重复请求'
+                message: message
             };
         }
 
-        // 保存每日执行记录
-        if (!mark(a.key, today)) {
+        // ----------------------------------------------
+        // 15.3 检查账号有效性
+        // ----------------------------------------------
 
-            throw error(
+        if (account.invalid) {
+            return account.error || {
+                status: 'failed',
+                code: 'bad_cookie',
+                message: 'Cookie 格式无效'
+            };
+        }
+
+        // ----------------------------------------------
+        // 15.4 检查剩余任务预算
+        // ----------------------------------------------
+
+        if (
+            remainingTime() <
+            CONFIG.ACCOUNT_BUDGET
+        ) {
+            return {
+                status: 'deferred',
+                message: '任务剩余时间不足，本次未发送请求'
+            };
+        }
+
+        Lock.assert(lock);
+
+        // ----------------------------------------------
+        // 15.5 写入每日执行记录
+        // 保留原版不重复请求的策略
+        // ----------------------------------------------
+
+        if (
+            !Daily.mark(
+                account.key,
+                today
+            )
+        ) {
+            throw createError(
                 'storage_failed',
-                '无法保存每日执行记录，未发送签到请求'
+                '无法写入每日执行记录'
             );
         }
 
-        if (!owns(lock)) {
+        // ----------------------------------------------
+        // 15.6 GET 查询签到状态
+        // ----------------------------------------------
 
-            throw error(
-                'lock_lost',
-                '执行锁已失效，未发送签到请求'
-            );
-        }
-
-        // 第一步：查询签到状态
-        console.log(
-            '[NodeSeek] ' + a.name + '：查询签到状态'
+        log(
+            account.name +
+            '：查询签到状态'
         );
 
-        var result = attendanceState(
-            await request(a, lock, 'GET', board)
-        );
-
-        if (result.status !== 'unclaimed') {
-            return result;
-        }
-
-        // 第二步：执行签到
-        console.log(
-            '[NodeSeek] ' + a.name + '：执行签到'
-        );
-
-        verifyPost(
-            await request(
-                a,
+        const state = parseAttendance(
+            await httpRequest(
+                account,
                 lock,
-                'POST',
-                origin +
-                '/api/attendance?random=' +
-                (c.random ? 'true' : 'false')
+                'GET',
+                CONFIG.BOARD
             )
         );
 
-        // 第三步：验证签到结果
-        console.log(
-            '[NodeSeek] ' + a.name + '：验证签到结果'
+        if (
+            state.status === 'already'
+        ) {
+            return state;
+        }
+
+        // ----------------------------------------------
+        // 15.7 POST 执行签到
+        // ----------------------------------------------
+
+        log(
+            account.name +
+            '：执行' +
+            (
+                c.random
+                    ? '随机签到'
+                    : '固定签到'
+            )
         );
 
-        var check = attendanceState(
-            await request(a, lock, 'GET', board)
+        const signURL =
+            CONFIG.ORIGIN +
+            '/api/attendance?random=' +
+            (
+                c.random
+                    ? 'true'
+                    : 'false'
+            );
+
+        verifyPost(
+            await httpRequest(
+                account,
+                lock,
+                'POST',
+                signURL
+            )
         );
 
-        if (check.status !== 'already') {
+        // ----------------------------------------------
+        // 15.8 GET 验证签到结果
+        // ----------------------------------------------
 
-            throw error(
+        log(
+            account.name +
+            '：验证签到结果'
+        );
+
+        const verified = parseAttendance(
+            await httpRequest(
+                account,
+                lock,
+                'GET',
+                CONFIG.BOARD
+            )
+        );
+
+        if (
+            verified.status !== 'already'
+        ) {
+            throw createError(
                 'unconfirmed',
-                '签到后未查到记录，结果未确认，未自动重试'
+                '签到后未查到记录，结果未确认'
             );
         }
 
         return {
             status: 'success',
             message: '签到成功',
-            gain: check.gain
+            gain: verified.gain
         };
     }
 
-    // ========================================
-    // 11. 多账号签到
-    // ========================================
 
-    async function sign(c) {
+    // ==================================================
+    // 16. 通知文案格式化
+    // ==================================================
+
+    function formatResult(
+        account,
+        result
+    ) {
+
+        // 通知只显示用户名，不显示 UID
+        const name = account.name;
+
+        // 奖励格式：+5
+        // 不再显示为 (+5)
+        const gain =
+            result.gain != null
+                ? ' +' + result.gain
+                : '';
+
+        const prefix =
+            name + ' ：';
+
+        let text;
+
+        switch (result.status) {
+
+            case 'success':
+
+                text =
+                    prefix +
+                    '签到成功' +
+                    gain;
+
+                break;
+
+            case 'already':
+            case 'cached':
+
+                text =
+                    prefix +
+                    '今日已签到' +
+                    gain;
+
+                break;
+
+            case 'skipped':
+
+                text =
+                    prefix +
+                    result.message;
+
+                break;
+
+            case 'deferred':
+
+                text =
+                    prefix +
+                    '未执行，任务剩余时间不足';
+
+                break;
+
+            case 'failed':
+            default:
+
+                text =
+                    prefix +
+                    '签到失败 - ' +
+                    (
+                        result.message ||
+                        '未知错误'
+                    );
+
+                break;
+        }
+
+        if (result.storageWarning) {
+            text += '（状态保存失败）';
+        }
+
+        return text;
+    }
+
+
+    // ==================================================
+    // 17. 多账号签到任务
+    // ==================================================
+
+    async function signAll(c) {
 
         if (!c.auto) {
-
             return {
                 status: 'disabled',
                 message: '自动签到已关闭'
             };
         }
 
-        var today = dayCN();
-        var accounts = savedAccounts(c);
-        var lock = acquire();
+        const today = dayCN();
+
+        const accounts = loadAccounts(c);
+
+        const lock = Lock.acquire();
 
         if (!lock) {
-
             return {
                 status: 'busy',
                 message: '已有签到任务正在运行，本次跳过'
             };
         }
 
-        var details = [];
-        var failed = false;
+        const details = [];
 
-        console.log(
-            '[NodeSeek] 共读取 ' +
-            accounts.length +
-            ' 个账号'
-        );
+        const summary = {
+            total: accounts.length,
+            success: 0,
+            already: 0,
+            skipped: 0,
+            failed: 0,
+            deferred: 0
+        };
+
+        let lockReleased = true;
 
         try {
 
-            for (var i = 0; i < accounts.length; i++) {
+            for (
+                let i = 0;
+                i < accounts.length;
+                i++
+            ) {
 
-                var a = accounts[i];
+                const account = accounts[i];
 
-                var label = a.uid
-                    ? a.name + '(' + a.uid + ')'
-                    : a.name;
-
-                var result;
-
-                console.log(
-                    '[NodeSeek] 开始处理：' + label
+                log(
+                    '处理账号 ' +
+                    (i + 1) +
+                    '/' +
+                    accounts.length +
+                    '：' +
+                    account.name
                 );
+
+                let result;
+
+                // --------------------------------------
+                // 单个账号异常隔离
+                // --------------------------------------
 
                 try {
 
                     result = await signOne(
-                        a,
+                        account,
                         lock,
                         today,
                         c
                     );
 
-                } catch (e) {
+                } catch (error) {
 
                     result = failureResult(
-                        e,
+                        error,
                         '脚本执行异常，未自动重试'
                     );
                 }
 
-                result.at = Date.now();
-                result.day = today;
-                result.mode = 'auto';
-                result.key = a.key;
+                // --------------------------------------
+                // 保存真实签到状态
+                // --------------------------------------
 
-                // 重新读取状态，避免覆盖其他账号数据
-                var states = map(keys.state);
-
-                states[a.key] = result;
-
-                write(keys.state, states);
-
-                var gain = result.gain == null
-                    ? ''
-                    : ' (+' + result.gain + ')';
-
-                if (result.status === 'success') {
-
-                    details.push(
-                        label + '：签到成功' + gain
-                    );
-
-                } else if (
-                    result.status === 'already' ||
-                    result.status === 'cached'
+                if (
+                    !State.save(
+                        account.key,
+                        result,
+                        today
+                    )
                 ) {
 
-                    details.push(
-                        label + '：今日已签到' + gain
-                    );
+                    result.storageWarning = true;
 
-                } else if (result.status === 'skipped') {
-
-                    details.push(
-                        label + '：今日已执行过，未重复请求'
-                    );
-
-                } else {
-
-                    failed = true;
-
-                    details.push(
-                        label + '：失败 - ' + result.message
+                    log(
+                        account.name +
+                        '：签到状态保存失败',
+                        'WARN'
                     );
                 }
 
-                // 多账号之间间隔3秒
-                if (i + 1 < accounts.length) {
-                    await delay(3000);
+                // --------------------------------------
+                // 统计任务结果
+                // --------------------------------------
+
+                switch (result.status) {
+
+                    case 'success':
+                        summary.success++;
+                        break;
+
+                    case 'already':
+                    case 'cached':
+                        summary.already++;
+                        break;
+
+                    case 'skipped':
+                        summary.skipped++;
+                        break;
+
+                    case 'deferred':
+                        summary.deferred++;
+                        break;
+
+                    default:
+                        summary.failed++;
+                        break;
+                }
+
+                const line = formatResult(
+                    account,
+                    result
+                );
+
+                details.push(line);
+
+                log(
+                    line,
+                    result.status === 'failed'
+                        ? 'ERROR'
+                        : 'INFO'
+                );
+
+                // --------------------------------------
+                // 账号之间间隔 3 秒
+                // 剩余时间不足时不再额外等待
+                // --------------------------------------
+
+                if (
+                    i + 1 < accounts.length &&
+                    remainingTime() >
+                    CONFIG.ACCOUNT_BUDGET +
+                    CONFIG.ACCOUNT_DELAY
+                ) {
+
+                    await sleep(
+                        CONFIG.ACCOUNT_DELAY
+                    );
                 }
             }
 
         } finally {
 
-            release(lock);
+            lockReleased = Lock.release(
+                lock
+            );
+        }
+
+        if (!lockReleased) {
+            details.push(
+                '警告：执行锁释放失败'
+            );
         }
 
         return {
-            status: failed ? 'partial_or_failed' : 'ok',
-            details: details
+            status:
+                summary.failed > 0 ||
+                summary.deferred > 0
+                    ? 'partial_or_failed'
+                    : 'ok',
+
+            details: details,
+            summary: summary
         };
     }
 
-    // ========================================
-    // 12. 主函数：始终通知
-    // ========================================
+
+    // ==================================================
+    // 18. 汇总通知
+    // ==================================================
+
+    function buildNotification(result) {
+
+        const lines = [];
+
+        if (
+            Array.isArray(result.details) &&
+            result.details.length
+        ) {
+
+            lines.push(
+                ...result.details
+            );
+
+        } else {
+
+            lines.push(
+                result.message ||
+                '任务执行完成'
+            );
+        }
+
+        if (result.status === 'failed') {
+            lines.unshift('签到失败');
+        }
+
+        // 通知底部显示执行耗时
+        lines.push(
+            '\n运行耗时：' +
+            elapsed() +
+            ' 秒'
+        );
+
+        return lines.join('\n');
+    }
+
+
+    // ==================================================
+    // 19. 脚本入口
+    // ==================================================
 
     async function main() {
 
-        var result;
+        let result;
 
         try {
 
-            cfg = argumentsForRun();
+            cfg = parseArguments();
 
-            // HTTP Cookie 抓取模式
-            if (isHTTP) {
+            // ------------------------------------------
+            // HTTP 响应模式：Cookie 抓取
+            // ------------------------------------------
 
-                if (cfg.mode === 'capture') {
+            if (IS_HTTP) {
+
+                if (
+                    cfg.mode === 'capture'
+                ) {
                     capture(cfg);
                 }
 
-                return done();
+                return finish();
             }
 
-            // 自动签到模式
-            if (cfg.mode !== 'auto') {
+            // ------------------------------------------
+            // Cron / 手动执行：自动签到
+            // ------------------------------------------
 
-                throw error(
+            if (cfg.mode !== 'auto') {
+                throw createError(
                     'bad_config',
                     '当前不是自动签到入口'
                 );
             }
 
-            console.log(
-                '[NodeSeek] 自动任务启动：' +
-                new Date().toLocaleString()
+            log(
+                'V' +
+                CONFIG.VERSION +
+                ' 自动签到任务启动'
             );
 
-            result = await sign(cfg);
+            log(
+                '北京时间日期：' +
+                dayCN()
+            );
 
-        } catch (e) {
+            log(
+                '签到模式：' +
+                (
+                    cfg.random
+                        ? '随机签到'
+                        : '固定签到'
+                )
+            );
+
+            result = await signAll(
+                cfg
+            );
+
+        } catch (error) {
 
             result = failureResult(
-                e,
+                error,
                 '脚本执行异常，请检查模块设置'
             );
 
-            if (isHTTP) {
-                return done();
+            log(
+                result.message,
+                'ERROR'
+            );
+
+            // Cookie 抓取异常仍遵循失败通知开关
+            if (IS_HTTP) {
+
+                if (
+                    cfg &&
+                    cfg.notifyFail
+                ) {
+
+                    notify(
+                        'Cookie 抓取失败\n' +
+                        result.message
+                    );
+                }
+
+                return finish();
             }
         }
 
-        // ====================================
-        // 核心修改：取消原有通知条件
-        // 所有自动签到结果统一在这里发送通知
-        // ====================================
+        // ----------------------------------------------
+        // 自动签到统一通知出口
+        // 无论成功、失败、跳过或提前退出，均发送通知
+        // ----------------------------------------------
 
-        if (!isHTTP) {
+        if (!IS_HTTP) {
 
-            var message =
-                Array.isArray(result.details) &&
-                result.details.length
+            const message =
+                buildNotification(
+                    result
+                );
 
-                    ? result.details.join('\n')
-
-                    : (
-                        result.message ||
-                        '任务执行完成'
-                    );
-
-            if (result.status === 'failed') {
-
-                message = '签到失败\n' + message;
-            }
-
-            // 无条件通知
             notify(message);
         }
 
-        done(result);
+        log(
+            '任务结束，耗时 ' +
+            elapsed() +
+            ' 秒'
+        );
+
+        finish(result);
     }
 
     main();
