@@ -1,0 +1,9 @@
+#!name=NodeSeek Cookie 抓取测试
+#!desc=仅抓取设置页 /api/account/getInfo/ 接口并按 UID + 用户名保存 Cookie，用于本地验证多账号抓取。
+#!system=ios
+
+[Script]
+NS抓取测试 = type=http-response,pattern=^https:\/\/www\.nodeseek\.com\/api\/account\/getInfo\/\d+\?.*signature=1,requires-body=true,script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/nsts1.js,timeout=5
+
+[MITM]
+hostname = %APPEND% www.nodeseek.com
