@@ -1786,7 +1786,7 @@
                 : '';
 
         const prefix =
-            name + ' ：';
+            name + ':';
 
         let text;
 
@@ -1797,7 +1797,7 @@
                 text =
                     prefix +
                     '签到成功' +
-                    gain;
+                    gain+'🍗';
 
                 break;
 
@@ -1807,7 +1807,7 @@
                 text =
                     prefix +
                     '今日已签到' +
-                    gain;
+                    gain+'🍗';
 
                 break;
 
