@@ -5,4 +5,4 @@
 
 [Script]
 YSD425-Timer = type=cron,cronexp="* * * * *",wake-system=true,timeout=15,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
-YSD425-Page = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),requires-body=true,max-size=131072,script-path=YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
+YSD425-Page = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),requires-body=true,max-size=131072,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
