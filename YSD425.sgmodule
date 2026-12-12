@@ -4,5 +4,5 @@
 #!arguments-desc=zones 填 all 或区域编号，用 + 多选。1 氧化物425Hz / 2 OLED五人 / 3 卓威五人 / 4 三人 / 5 双人 / 6 豪华双人 / 7 豪华单人 / 8 单人。seats 填 all 或 1+3+5-8。min_free 为所选范围合计空位下限。minutes 为查询间隔分钟数。mode 填 both、timer 或 page。
 
 [Script]
-YSD425-Timer = type=cron,cronexp="* * * * *",wake-system=true,timeout=15,script-path=YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
+YSD425-Timer = type=cron,cronexp="* * * * *",wake-system=true,timeout=15,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
 YSD425-Page = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),requires-body=true,max-size=131072,script-path=YSD425.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|{{{minutes}}}|{{{mode}}}"
