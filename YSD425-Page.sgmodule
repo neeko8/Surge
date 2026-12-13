@@ -1,0 +1,7 @@
+#!name=云时代电竞 · 微信页面空位提醒 v3
+#!desc=仅在微信订座页成功请求座位数据时检查。需要 Surge 已能读取该站 HTTPS 响应。
+#!arguments=zones:1,seats:all,min_free:1,notify_mode:always
+#!arguments-desc=zones 填 all 或区域编号，用 + 多选。1 氧化物425Hz / 2 OLED五人 / 3 卓威五人 / 4 三人 / 5 双人 / 6 豪华双人 / 7 豪华单人 / 8 单人。seats 填 all 或 1+3+5-8。notify_mode 填 always 每次成功查询、change 空位变化、new 新增空位。仅 new 使用 min_free 合计下限。
+
+[Script]
+YSD425-WeChat = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),requires-body=true,max-size=131072,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/YSD425-v3.js,argument="{{{zones}}}|{{{seats}}}|{{{min_free}}}|1|page|{{{notify_mode}}}"
