@@ -1,11 +1,13 @@
 #!name=APIFULI 每日签到
-#!desc=每日检查并签到。首次在 Safari 登录 APIFULI 时，Surge 自动保存网页登录令牌。
+#!desc=每日检查并签到。可在模块参数中修改签到计划。
+#!arguments=cronexp:0 8 * * *
+#!arguments-desc=每日签到 cron 表达式，默认每天 08:00，例如 30 7 * * * 表示每天 07:30。
 
 [MITM]
 hostname = %APPEND% apifuli.com
 
 [Script]
 apifuli-capture-login = type=http-response,pattern=^https://apifuli\.com/api/v1/auth/(login|refresh)(\?.*)?$,requires-body=true,max-size=16384,script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/apifuli-capture.js,timeout=30
-apifuli-daily = type=cron,cronexp="0 8 * * *",script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/apifuli-checkin.js,timeout=30,wake-system=true
+apifuli-daily = type=cron,cronexp="{{{cronexp}}}",script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/apifuli-checkin.js,timeout=30,wake-system=true
 apifuli-manual = type=generic,script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/apifuli-checkin.js,timeout=30
 apifuli-token-import = type=generic,script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/apifuli-setup.js,timeout=30
