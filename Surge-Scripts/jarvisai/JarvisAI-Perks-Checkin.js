@@ -10,11 +10,20 @@ var STORE_DONE_DAY = "jarvisai_perks_checkin_done_day";
 var STORE_ATTEMPT_DAY = "jarvisai_perks_checkin_attempt_day";
 var TIMEOUT_SECONDS = 12;
 var finished = false;
+var notifyOnCheckin = true;
 
-function finish(message) {
+function finish(message, result) {
   if (finished) return;
   finished = true;
   if (message) console.log("[JarvisAI] " + message);
+  if (message && notifyOnCheckin) {
+    var title = result === "success" ? "签到成功" : result === "info" ? "签到状态" : "签到失败";
+    try {
+      $notification.post("JarvisAI 每日签到", title, message);
+    } catch (notificationError) {
+      console.log("[JarvisAI] 无法发送签到通知。请检查 Surge 的通知权限");
+    }
+  }
   $done();
 }
 
@@ -91,50 +100,51 @@ function verifyAfterPost(token, today) {
   statusRequest(token, function (isDone, error) {
     if (!error && isDone === true) {
       writeStore(today, STORE_DONE_DAY);
-      finish("签到状态已确认完成");
+      finish("签到状态已确认完成", "success");
       return;
     }
-    finish("提交后未能确认签到状态。为避免重复提交，今天不会重试");
+    finish("提交后未能确认签到状态。为避免重复提交，今天不会重试", "failure");
   });
 }
 
 function run() {
   var args = parseArguments(typeof $argument === "undefined" ? "" : $argument);
+  notifyOnCheckin = String(args.notify_on_checkin || "true").toLowerCase() !== "false";
   var token = String(readStore(STORE_TOKEN) || args.access_token || "").replace(/^Bearer\s+/i, "").trim();
   var today = localDayKey();
 
   if (!token || /^(PASTE_|REPLACE_|YOUR_)/i.test(token)) {
-    finish("尚未在 Surge 模块参数中填写 access_token。未发送请求");
+    finish("尚未保存签到凭证。未发送请求", "failure");
     return;
   }
   if (/\s/.test(token)) {
-    finish("access_token 格式不正确。未发送请求");
+    finish("签到凭证格式不正确。未发送请求", "failure");
     return;
   }
 
   statusRequest(token, function (isDone, error) {
     if (error) {
-      finish(error + "。未发送签到请求");
+      finish(error + "。未发送签到请求", "failure");
       return;
     }
 
     if (isDone === true) {
       writeStore(today, STORE_DONE_DAY);
-      finish("今天已经签到，跳过提交");
+      finish("今天已经签到，跳过提交", "success");
       return;
     }
 
     if (readStore(STORE_DONE_DAY) === today) {
-      finish("今天已记录完成，跳过提交");
+      finish("今天已记录完成，跳过提交", "success");
       return;
     }
     if (readStore(STORE_ATTEMPT_DAY) === today) {
-      finish("今天已有一次提交尝试，跳过以避免重复请求");
+      finish("今天已有一次提交尝试，跳过以避免重复请求", "info");
       return;
     }
     // Record before sending so a timeout cannot cause another POST today.
     if (!writeStore(today, STORE_ATTEMPT_DAY)) {
-      finish("无法保存每日提交保护。未提交签到");
+      finish("无法保存每日提交保护。未提交签到", "failure");
       return;
     }
 
@@ -151,7 +161,7 @@ function run() {
 
     $httpClient.post(postOptions, function (postError, response) {
       if (postError || !response || response.status < 200 || response.status >= 300) {
-        finish("签到提交未确认" + (response ? "（HTTP " + response.status + "）" : "") + "。今天不会重试");
+        finish("签到提交未确认" + (response ? "（HTTP " + response.status + "）" : "") + "。今天不会重试", "failure");
         return;
       }
       verifyAfterPost(token, today);
@@ -162,5 +172,5 @@ function run() {
 try {
   run();
 } catch (error) {
-  finish("脚本遇到错误，未记录或输出任何令牌");
+  finish("签到脚本遇到错误。未记录或输出任何令牌", "failure");
 }
