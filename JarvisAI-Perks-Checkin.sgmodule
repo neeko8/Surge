@@ -6,10 +6,10 @@ hostname = %APPEND% jarvisai.to
 
 [Script]
 # 设置项 1，修改 cronexp 的值。"5 0 * * *" 表示每天本地时间 00:05。
-JarvisAI_Daily_Checkin = type=cron, cronexp="5 0 * * *", wake-system=true, timeout=30, script-path=JarvisAI-Perks-Checkin.js, argument="access_token="
+JarvisAI_Daily_Checkin = type=cron, cronexp="5 0 * * *", wake-system=true, timeout=30, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Perks-Checkin.js, argument="access_token="
 
 # 设置项 2，改为 false 可关闭自动保存。采集规则只匹配签到状态 API。
-JarvisAI_Capture_Token = type=http-request, pattern=^https:\/\/jarvisai\.to\/perks\/api\/status(?:[?#].*)?$, script-path=JarvisAI-Capture-Token.js, argument="auto_capture_token=true", timeout=5
+JarvisAI_Capture_Token = type=http-request, pattern=^https:\/\/jarvisai\.to\/perks\/api\/status(?:[?#].*)?$, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Capture-Token.js, argument="auto_capture_token=true", timeout=5
 
 # 手动删除 Surge 本地保存的令牌时运行此脚本。
-JarvisAI_Forget_Token = type=generic, script-path=JarvisAI-Forget-Token.js, timeout=5
+JarvisAI_Forget_Token = type=generic, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Forget-Token.js, timeout=5
