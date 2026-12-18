@@ -1,15 +1,15 @@
 #!name=JarvisAI 每日签到与令牌自动保存
 #!desc=仅在设备本地保存本站签到请求中的 Bearer 令牌，每日最多尝试签到一次。
+#!arguments=cronexp:5 0 * * *,auto_capture_token:true
+#!arguments-desc=设置签到时间和进入网站时是否自动保存凭证。
 
 [MITM]
 hostname = %APPEND% jarvisai.to
 
 [Script]
-# 设置项 1，修改 cronexp 的值。"5 0 * * *" 表示每天本地时间 00:05。
-JarvisAI_Daily_Checkin = type=cron, cronexp="5 0 * * *", wake-system=true, timeout=30, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Perks-Checkin.js, argument="access_token="
+JarvisAI_Daily_Checkin = type=cron, cronexp="{{{cronexp}}}", wake-system=true, timeout=30, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Perks-Checkin.js, argument="access_token="
 
-# 设置项 2，改为 false 可关闭自动保存。采集规则只匹配签到状态 API。
-JarvisAI_Capture_Token = type=http-request, pattern=^https:\/\/jarvisai\.to\/perks\/api\/status(?:[?#].*)?$, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Capture-Token.js, argument="auto_capture_token=true", timeout=5
+JarvisAI_Capture_Token = type=http-request, pattern=^https:\/\/jarvisai\.to\/perks\/api\/status(?:[?#].*)?$, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Capture-Token.js, argument="auto_capture_token={{{auto_capture_token}}}", timeout=5
 
 # 手动删除 Surge 本地保存的令牌时运行此脚本。
 JarvisAI_Forget_Token = type=generic, script-path=https://raw.githubusercontent.com/neeko8/Surge/refs/heads/main/Surge-Scripts/jarvisai/JarvisAI-Forget-Token.js, timeout=5
