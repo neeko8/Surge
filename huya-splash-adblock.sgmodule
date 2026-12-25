@@ -1,0 +1,33 @@
+#!name=虎牙开屏广告屏蔽
+#!desc=基于 2026-12-25 虎牙(kiwi)启动抓包:拦截广点通(GDT/AMS)与穿山甲(Pangle)开屏广告的素材、配置与上报请求。REJECT 快速失败,避免开屏等超时。
+#!author=Muse
+#!category=AdBlock
+
+[Rule]
+# 广点通 GDT:广告素材(图片/视频)与曝光上报
+DOMAIN,pgdt.gtimg.cn,REJECT
+DOMAIN,adsmind.gdtimg.com,REJECT
+DOMAIN,rpt.gdt.qq.com,REJECT
+DOMAIN,sdkreport.e.qq.com,REJECT
+DOMAIN,tangram.e.qq.com,REJECT
+DOMAIN,xs.gdt.qq.com,REJECT
+
+# 穿山甲 Pangle:广告配置/统计/日志
+DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao-b.com,REJECT
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+
+# 虎牙自有 DSP 配置(只拦 /dsp/ 路径,不影响该域名其他业务)
+URL-REGEX,^https?://business\.msstatic\.com/dsp/,REJECT
+
+# 可选(更激进,含设备标识/定位类上报;默认关闭,需要时去掉行首 #)
+#DOMAIN,tdid.m.qq.com,REJECT
+#DOMAIN,p.l.qq.com,REJECT
+#DOMAIN,us.l.qq.com,REJECT
+#DOMAIN-SUFFIX,tgpa.qq.com,REJECT
+#DOMAIN,tnc3-alisc1.zijieapi.com,REJECT
+#DOMAIN,mssdk.volces.com,REJECT
+
+[MITM]
+hostname = %APPEND% business.msstatic.com
