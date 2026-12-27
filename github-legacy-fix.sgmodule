@@ -3,7 +3,7 @@
 #!system=ios
 
 [Script]
-github-legacy-fix = type=http-response,pattern=^https://github\.com/,requires-body=true,max-size=2097152,timeout=10,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/github-legacy-fix.js?v=8,script-update-interval=86400
+github-legacy-fix = type=http-response,pattern=^https://github\.com/,requires-body=true,max-size=2097152,timeout=10,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/github-legacy-fix.js?v=9,script-update-interval=86400
 
 [MITM]
 enable = true
