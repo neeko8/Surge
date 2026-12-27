@@ -1,0 +1,98 @@
+// GitHub legacy Safari fix for Surge (http-response script)
+// Injects polyfills for JavaScript/Web APIs that GitHub's frontend now
+// assumes but Safari 16.x (iOS 16.6.1) does not provide, after GitHub
+// removed its own compatibility polyfills on 2026-12-09.
+//
+// The injected <script> reuses the page's CSP nonce, so GitHub's
+// Content-Security-Policy stays intact. Only if no nonce is found do we
+// drop the CSP header for that one response.
+
+var POLYFILL = [
+  '(function(){',
+  'function def(obj,name,fn){if(!(name in obj)){try{Object.defineProperty(obj,name,{value:fn,writable:true,configurable:true});}catch(e){obj[name]=fn;}}}',
+  // Promise.withResolvers (Safari 17.4+)
+  'def(Promise,"withResolvers",function(){var resolve,reject;var promise=new Promise(function(res,rej){resolve=res;reject=rej;});return{promise:promise,resolve:resolve,reject:reject};});',
+  // Promise.try (Safari 18.2+)
+  'def(Promise,"try",function(fn){var args=Array.prototype.slice.call(arguments,1);return new Promise(function(resolve){resolve(fn.apply(null,args));});});',
+  // URL.canParse (Safari 17.0+) / URL.parse (Safari 18.0+)
+  'def(URL,"canParse",function(url,base){try{new URL(url,base);return true;}catch(e){return false;}});',
+  'def(URL,"parse",function(url,base){try{return new URL(url,base);}catch(e){return null;}});',
+  // AbortSignal.any (Safari 17.4+) / AbortSignal.timeout
+  'if(typeof AbortSignal!=="undefined"){',
+  'def(AbortSignal,"any",function(signals){var c=new AbortController();var list=Array.prototype.slice.call(signals);for(var i=0;i<list.length;i++){if(list[i].aborted){c.abort(list[i].reason);return c.signal;}}list.forEach(function(s){s.addEventListener("abort",function(){c.abort(s.reason);},{once:true});});return c.signal;});',
+  'def(AbortSignal,"timeout",function(ms){var c=new AbortController();setTimeout(function(){var e;try{e=new DOMException("The operation timed out.","TimeoutError");}catch(_){e=new Error("The operation timed out.");e.name="TimeoutError";}c.abort(e);},ms);return c.signal;});',
+  '}',
+  // String.prototype.isWellFormed / toWellFormed (Safari 17.0+)
+  'function loneSurrogateAt(s,i){var c=s.charCodeAt(i);if(c>=0xD800&&c<=0xDBFF){var n=i+1<s.length?s.charCodeAt(i+1):0;return !(n>=0xDC00&&n<=0xDFFF);}return c>=0xDC00&&c<=0xDFFF;}',
+  'def(String.prototype,"isWellFormed",function(){var s=String(this);for(var i=0;i<s.length;i++){if(loneSurrogateAt(s,i))return false;}return true;});',
+  'def(String.prototype,"toWellFormed",function(){var s=String(this),out="";for(var i=0;i<s.length;i++){out+=loneSurrogateAt(s,i)?"\\uFFFD":s[i];}return out;});',
+  // Array change-by-copy methods (Safari 16.0+, guarded anyway)
+  'def(Array.prototype,"toSorted",function(cmp){return Array.prototype.slice.call(this).sort(cmp);});',
+  'def(Array.prototype,"toReversed",function(){return Array.prototype.slice.call(this).reverse();});',
+  'def(Array.prototype,"toSpliced",function(){var a=Array.prototype.slice.call(this);a.splice.apply(a,arguments);return a;});',
+  'def(Array.prototype,"with",function(index,value){var a=Array.prototype.slice.call(this);var i=index<0?a.length+index:index;if(i<0||i>=a.length)throw new RangeError("Invalid index");a[i]=value;return a;});',
+  'def(Array,"fromAsync",function(items,mapFn,thisArg){var arr=[];var it=items&&items[Symbol.asyncIterator]?items[Symbol.asyncIterator]():items[Symbol.iterator]();function step(){return Promise.resolve(it.next()).then(function(r){if(r.done)return arr;arr.push(mapFn?mapFn.call(thisArg,r.value,arr.length):r.value);return step();});}return step();});',
+  // Object.groupBy / Map.groupBy (Safari 17.4+)
+  'def(Object,"groupBy",function(items,cb){var out=Object.create(null);var i=0;for(var item of items){var k=cb(item,i++);if(!Object.prototype.hasOwnProperty.call(out,k))out[k]=[];out[k].push(item);}return out;});',
+  'def(Map,"groupBy",function(items,cb){var out=new Map();var i=0;for(var item of items){var k=cb(item,i++);if(!out.has(k))out.set(k,[]);out.get(k).push(item);}return out;});',
+  // Set methods (Safari 17.0+)
+  'function toSet(o){if(o instanceof Set)return o;var s=new Set();if(o&&typeof o.keys==="function"){for(var v of o.keys())s.add(v);}else if(o){for(var v2 of o)s.add(v2);}return s;}',
+  'def(Set.prototype,"union",function(o){var s=new Set(this);toSet(o).forEach(function(v){s.add(v);});return s;});',
+  'def(Set.prototype,"intersection",function(o){var other=toSet(o),s=new Set();this.forEach(function(v){if(other.has(v))s.add(v);});return s;});',
+  'def(Set.prototype,"difference",function(o){var other=toSet(o),s=new Set();this.forEach(function(v){if(!other.has(v))s.add(v);});return s;});',
+  'def(Set.prototype,"symmetricDifference",function(o){var other=toSet(o),s=new Set();this.forEach(function(v){if(!other.has(v))s.add(v);});other.forEach(function(v){if(!this.has(v))s.add(v);}.bind(this));return s;});',
+  'def(Set.prototype,"isSubsetOf",function(o){var other=toSet(o),ok=true;this.forEach(function(v){if(!other.has(v))ok=false;});return ok;});',
+  'def(Set.prototype,"isSupersetOf",function(o){var self=this,ok=true;toSet(o).forEach(function(v){if(!self.has(v))ok=false;});return ok;});',
+  'def(Set.prototype,"isDisjointFrom",function(o){var other=toSet(o),ok=true;this.forEach(function(v){if(other.has(v))ok=false;});return ok;});',
+  // RegExp.escape (Safari 18.2+)
+  'def(RegExp,"escape",function(s){return String(s).replace(/[.*+?^${}()|[\\]\\\\]/g,"\\\\$&");});',
+  // Uint8Array hex/base64 helpers (Safari 17.0+/18.2+)
+  'if(typeof Uint8Array!=="undefined"){',
+  'def(Uint8Array.prototype,"toHex",function(){var out="";for(var i=0;i<this.length;i++)out+=this[i].toString(16).padStart(2,"0");return out;});',
+  'def(Uint8Array,"fromHex",function(s){s=String(s);if(s.length%2)throw new SyntaxError("Invalid hex string");var out=new Uint8Array(s.length/2);for(var i=0;i<out.length;i++)out[i]=parseInt(s.substr(i*2,2),16);return out;});',
+  'def(Uint8Array.prototype,"toBase64",function(){var bin="";for(var i=0;i<this.length;i+=0x8000){bin+=String.fromCharCode.apply(null,this.subarray(i,i+0x8000));}return btoa(bin);});',
+  'def(Uint8Array,"fromBase64",function(s){var bin=atob(String(s));var out=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;});',
+  '}',
+  '})();'
+].join('\n');
+
+(function () {
+  try {
+    var headers = $response.headers || {};
+    var contentType = '';
+    for (var k in headers) {
+      if (k.toLowerCase() === 'content-type') contentType = String(headers[k]);
+    }
+    var body = $response.body;
+    if ($response.status !== 200 || typeof body !== 'string' ||
+        contentType.indexOf('text/html') === -1 ||
+        body.indexOf('<head>') === -1 ||
+        body.indexOf('github-legacy-fix') !== -1) {
+      $done({});
+      return;
+    }
+
+    // Reuse GitHub's CSP nonce so the injected script is allowed as-is.
+    var nonceMatch = body.match(/nonce="([A-Za-z0-9+/=_-]+)"/);
+    var nonce = nonceMatch ? nonceMatch[1] : null;
+    var tag = '<script data-github-legacy-fix="1"' +
+      (nonce ? ' nonce="' + nonce + '"' : '') + '>' + POLYFILL + '</' + 'script>';
+    // Replacer function: the polyfill contains "$&", which a plain
+    // replacement string would expand to the matched "<head>".
+    var newBody = body.replace('<head>', function () { return '<head>' + tag; });
+
+    var newHeaders = {};
+    for (var key in headers) {
+      var lower = key.toLowerCase();
+      // Body changed and Surge hands us the decompressed body.
+      if (lower === 'content-length' || lower === 'content-encoding' || lower === 'etag') continue;
+      // Only drop CSP if we could not reuse a nonce.
+      if (!nonce && lower === 'content-security-policy') continue;
+      newHeaders[key] = headers[key];
+    }
+    $done({ headers: newHeaders, body: newBody });
+  } catch (e) {
+    // Never break the page because of the fix itself.
+    $done({});
+  }
+})();
