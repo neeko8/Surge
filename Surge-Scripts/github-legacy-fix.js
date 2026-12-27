@@ -53,7 +53,11 @@ var POLYFILL = [
   'def(Uint8Array.prototype,"toBase64",function(){var bin="";for(var i=0;i<this.length;i+=0x8000){bin+=String.fromCharCode.apply(null,this.subarray(i,i+0x8000));}return btoa(bin);});',
   'def(Uint8Array,"fromBase64",function(s){var bin=atob(String(s));var out=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;});',
   '}',
-  '})();'
+  // ArrayBuffer.prototype.transfer (Safari 17.4+)
+  'if(typeof ArrayBuffer!=="undefined"){def(ArrayBuffer.prototype,"transfer",function(newLength){var len=newLength===undefined?this.byteLength:newLength;var out=new ArrayBuffer(len);new Uint8Array(out).set(new Uint8Array(this).subarray(0,Math.min(len,this.byteLength)));return out;});}',
+  '})();',
+  // --- debug banner (v2): shows injection worked + first page errors ---
+  '(function(){if(typeof window==="undefined")return;var errs=[];function show(){try{var d=document.getElementById("glf-debug");if(!d){d=document.createElement("div");d.id="glf-debug";d.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999999;background:#b58900;color:#fff;font:12px/1.5 monospace;padding:6px 8px;word-break:break-all";d.onclick=function(){d.remove();};(document.body||document.documentElement).appendChild(d);}d.textContent="legacy-fix v2 | withResolvers="+typeof Promise.withResolvers+" canParse="+typeof URL.canParse+" abortAny="+typeof AbortSignal.any+(errs.length?" | ERR: "+errs.join(" ;; "):" | no errors yet");}catch(e){}}window.addEventListener("error",function(e){errs.push((e.message||"error")+" @"+(e.filename||"").split("/").pop()+":"+(e.lineno||""));show();},true);window.addEventListener("unhandledrejection",function(e){errs.push("rejection: "+(e.reason&&e.reason.message?e.reason.message:String(e.reason)));show();});if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",show);}else{show();}setTimeout(show,3000);})();'
 ].join('\n');
 
 (function () {
@@ -90,6 +94,7 @@ var POLYFILL = [
       if (!nonce && lower === 'content-security-policy') continue;
       newHeaders[key] = headers[key];
     }
+    try { $notification.post('GitHub 旧 Safari 修复', '已注入 polyfill', $request.url); } catch (e) {}
     $done({ headers: newHeaders, body: newBody });
   } catch (e) {
     // Never break the page because of the fix itself.
