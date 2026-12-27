@@ -81,8 +81,6 @@ var POLYFILL = [
   'if(typeof ReadableStream!=="undefined"&&ReadableStream.prototype&&!ReadableStream.prototype[Symbol.asyncIterator]){try{ReadableStream.prototype[Symbol.asyncIterator]=function(){var reader=this.getReader();return{next:function(){return reader.read();},return:function(){return reader.cancel().then(function(){return{done:true};});},[Symbol.asyncIterator]:function(){return this;}};};}catch(e){}}',
   'if(typeof Iterator==="undefined"){var IteratorCtor=function(){};IteratorCtor.from=function(obj){if(obj&&typeof obj.next==="function")return obj;if(obj&&obj[Symbol.iterator])return obj[Symbol.iterator]();throw new TypeError("Not iterable");};try{Object.defineProperty(window,"Iterator",{value:IteratorCtor,writable:true,configurable:true});}catch(e){}}',
   '})();',
-  // --- debug banner (v4): shows injection + swallowed page errors ---
-  '(function(){if(typeof window==="undefined")return;var errs=[];function push(m){m=String(m).slice(0,300);if(errs.indexOf(m)===-1)errs.push(m);show();}function show(){try{var d=document.getElementById("glf-debug");if(!d){d=document.createElement("div");d.id="glf-debug";d.style.cssText="position:fixed;top:0;left:0;right:0;z-index:999999;background:#b58900;color:#fff;font:12px/1.5 monospace;padding:6px 8px;word-break:break-all;max-height:45%;overflow:auto";d.onclick=function(){d.remove();};(document.body||document.documentElement).appendChild(d);}d.textContent="legacy-fix v5 | withResolvers="+typeof Promise.withResolvers+(errs.length?" | ERR: "+errs.join(" ;; "):" | no errors yet");}catch(e){}}window.addEventListener("error",function(e){push((e.message||"error")+" @"+(e.filename||"").split("/").pop()+":"+(e.lineno||""));},true);window.addEventListener("securitypolicyviolation",function(e){push("csp: "+e.violatedDirective+" "+(e.blockedURI||""));});window.addEventListener("unhandledrejection",function(e){push("rejection: "+(e.reason&&e.reason.message?e.reason.message:String(e.reason)));});var ce=console.error;console.error=function(){try{push("console: "+Array.prototype.map.call(arguments,function(a){return a&&a.message?a.message:String(a);}).join(" "));}catch(e){}return ce.apply(console,arguments);};if(window.fetch){var of=window.fetch;window.fetch=function(input,init){var url=typeof input==="string"?input:(input&&input.url)||"";return of.apply(this,arguments).then(function(r){if(r.status>=400)push("fetch "+r.status+" "+url.replace(/^https:\\/\\/[^/]+/,""));return r;},function(err){push("fetch fail "+url.replace(/^https:\\/\\/[^/]+/,"")+" "+(err&&err.message));throw err;});};}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",show);}else{show();}setTimeout(show,3000);setTimeout(show,6000);})();'
 ].join('\n');
 
 (function () {
@@ -119,7 +117,6 @@ var POLYFILL = [
       if (!nonce && lower === 'content-security-policy') continue;
       newHeaders[key] = headers[key];
     }
-    try { $notification.post('GitHub 旧 Safari 修复', '已注入 polyfill', $request.url); } catch (e) {}
     $done({ headers: newHeaders, body: newBody });
   } catch (e) {
     // Never break the page because of the fix itself.
