@@ -9,6 +9,7 @@
 
 var POLYFILL = [
   '(function(){',
+  'try{var UA17="Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";Object.defineProperty(navigator,"userAgent",{get:function(){return UA17;}});Object.defineProperty(navigator,"appVersion",{get:function(){return UA17.slice(8);}});}catch(e){}',
   'function def(obj,name,fn){if(!(name in obj)){try{Object.defineProperty(obj,name,{value:fn,writable:true,configurable:true});}catch(e){obj[name]=fn;}}}',
   // Promise.withResolvers (Safari 17.4+)
   'def(Promise,"withResolvers",function(){var resolve,reject;var promise=new Promise(function(res,rej){resolve=res;reject=rej;});return{promise:promise,resolve:resolve,reject:reject};});',
