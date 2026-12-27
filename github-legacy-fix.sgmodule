@@ -1,9 +1,12 @@
 #!name=GitHub 旧 Safari 修复
-#!desc=给 github.com 页面注入 Safari 16 缺失的 JS API（Promise.withResolvers、URL.canParse、AbortSignal.any 等），修复 2026-12-09 GitHub 移除旧浏览器兼容代码后 Safari 16 打开仓库报 Something went wrong 的问题。需要开启 MitM、Rewrite、Scripting。
+#!desc=给 github.com 页面注入 Safari 16 缺失的 JS API（Promise.withResolvers、URL.canParse、AbortSignal.any 等），并把 User-Agent 伪装成 Safari 17.4，修复 2026-12-09 GitHub 移除旧浏览器兼容代码后 Safari 16 打开仓库报 Something went wrong 的问题。需要开启 MitM、Rewrite、Scripting。
 #!system=ios
 
 [Script]
-github-legacy-fix = type=http-response,pattern=^https://github\.com/,requires-body=true,max-size=2097152,timeout=10,debug=true,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/github-legacy-fix.js?v=4,script-update-interval=86400
+github-legacy-fix = type=http-response,pattern=^https://github\.com/,requires-body=true,max-size=2097152,timeout=10,debug=true,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/github-legacy-fix.js?v=5,script-update-interval=86400
+
+[Header Rewrite]
+http-request ^https://github\.com/ header-replace User-Agent "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
 
 [MITM]
 enable = true
