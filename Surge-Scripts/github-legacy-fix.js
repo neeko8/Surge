@@ -104,9 +104,21 @@ var POLYFILL = [
     var nonce = nonceMatch ? nonceMatch[1] : null;
     var tag = '<script data-github-legacy-fix="1"' +
       (nonce ? ' nonce="' + nonce + '"' : '') + '>' + POLYFILL + '</' + 'script>';
+    // Inject at the end of <head>: still before any deferred module
+    // script runs, but after GitHub's importmap (Safari 16 may ignore
+    // an importmap that is not the first script in the document).
     // Replacer function: the polyfill contains "$&", which a plain
-    // replacement string would expand to the matched "<head>".
-    var newBody = body.replace('<head>', function () { return '<head>' + tag; });
+    // replacement string would expand to the matched text.
+    var newBody;
+    var importmap = body.match(/<script type="importmap"[^>]*>[\s\S]*?<\/script>/);
+    if (importmap) {
+      var at = importmap.index + importmap[0].length;
+      newBody = body.slice(0, at) + tag + body.slice(at);
+    } else if (body.indexOf('</head>') !== -1) {
+      newBody = body.replace('</head>', function () { return tag + '</head>'; });
+    } else {
+      newBody = body.replace('<head>', function () { return '<head>' + tag; });
+    }
 
     var newHeaders = {};
     for (var key in headers) {
