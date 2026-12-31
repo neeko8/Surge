@@ -1,0 +1,9 @@
+#!name=糖心 Vlog (海阔规则转 Surge)
+#!desc=Safari 打开 tangxinvlog.pro 时注入增强界面: 视频/博主导航、翻页、卡片网格、详情页 m3u8 站内播放与复制。需开启 MITM 并信任 Surge 证书。
+#!system=ios
+
+[Script]
+tangxin-vlog = type=http-response,pattern=^https://tangxinvlog\.pro(?:/.*)?$,requires-body=true,max-size=2097152,timeout=10,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tangxin-vlog.js,script-update-interval=86400
+
+[MITM]
+hostname = %APPEND% tangxinvlog.pro
