@@ -67,7 +67,8 @@
     'document.querySelectorAll("a[href]").forEach(function(a){if(sameHost(a.href))a.dataset.txvHref=a.href;});',
     'var _open=window.open;window.open=function(u){if(u&&!sameHost(u)){toast("已拦截广告弹窗");return null;}return _open.apply(window,arguments);};',
     'function cleanOverlays(){var vw=window.innerWidth,vh=window.innerHeight;document.querySelectorAll("body>div,body>a,body>iframe,body>ins").forEach(function(el){if(el.id&&el.id.indexOf("txv-")===0)return;var cs=getComputedStyle(el);var r=el.getBoundingClientRect();var big=r.width>=vw*0.85&&r.height>=vh*0.85;var z=parseInt(cs.zIndex,10)||0;var invisible=parseFloat(cs.opacity)<0.15||cs.backgroundColor==="transparent"||cs.backgroundColor==="rgba(0, 0, 0, 0)";if(big&&z>=100&&(cs.position==="fixed"||cs.position==="absolute")&&invisible){el.remove();return;}if(el.tagName==="IFRAME"&&el.src&&!sameHost(el.src)&&(big||r.width===0||r.height===0))el.remove();});}',
-    'cleanOverlays();var _n=0;var _timer=setInterval(function(){cleanOverlays();if(++_n>=20)clearInterval(_timer);},500);',
+    'function hideExternalLinks(){document.querySelectorAll("a[href]").forEach(function(a){if(a.closest&&a.closest("#txv-bar"))return;if(!sameHost(a.href))a.style.display="none";});}',
+    'hideExternalLinks();cleanOverlays();var _n=0;var _timer=setInterval(function(){hideExternalLinks();cleanOverlays();if(++_n>=20)clearInterval(_timer);},500);',
     'if(window.MutationObserver){var _pending=false;new MutationObserver(function(){if(_pending)return;_pending=true;setTimeout(function(){_pending=false;cleanOverlays();},300);}).observe(document.body,{childList:true,subtree:false});}',
     'function cardUnder(x,y){if(!document.elementsFromPoint)return null;var stack=document.elementsFromPoint(x,y);for(var i=0;i<stack.length;i++){var c=stack[i].closest?stack[i].closest("a.video-card,a.artist-chip"):null;if(c)return c;}return null;}',
     'document.addEventListener("touchstart",function(e){if(e.target.closest&&e.target.closest("#txv-bar,#txv-player"))return;var t=e.touches&&e.touches[0];if(!t)return;var c=cardUnder(t.clientX,t.clientY);if(c&&!c.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,passive:false});',
@@ -99,6 +100,9 @@
     '})();',
     '<\/script>'
   ].join('\n');
+
+  // 剥掉站点广告脚本 (popunder) 与统计脚本, 浏览器根本不会执行
+  body = body.replace(/<script\b[^>]*\bsrc=["'][^"']*(?:\/ads\.js|googletagmanager\.com)[^"']*["'][^>]*>\s*<\/script>/gi, '');
 
   var newBody;
   if (body.indexOf('</body>') !== -1) {
