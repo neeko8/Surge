@@ -55,7 +55,9 @@ var CONFIG = {
   areas: splitList(ARG.areas || "all").map(function (area) {
     return AREA_BY_NUMBER[area] || area;
   }),
-  seats: splitList(ARG.seats || "").map(function (s) { return s.toUpperCase(); }),
+  seats: splitList(ARG.seats || "0")
+    .map(function (s) { return s.toUpperCase(); })
+    .filter(function (s) { return s !== "0" && s !== "ALL"; }),
   // Surge cron 每 30 秒触发一次脚本；这里再按参数节流，
   // 所以可以填 30、60、90、180 等任意不小于 30 的秒数。
   interval: Math.min(3600, Math.max(30, parseInt(ARG.interval || "30", 10) || 30)),

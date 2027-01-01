@@ -1,8 +1,8 @@
 #!name=空余座位监控
 #!desc=监控 tmwanba 选座页的空余机位：Surge 面板显示各区域空位，监控范围内新增空位时通知，登录失效时提醒重新打开微信选座页。
 #!category=座位监控
-#!arguments=watch_areas:all,check_interval:30,watch_seats,min_free:1,quiet_hours,notify:true
-#!arguments-desc=【watch_areas 监控区域】填编号即可，多个区域用 | 分隔：\n0 = 全部区域（也可以填 all）\n1 = 氧化物2K425Hz竞技区\n2 = OLED2K500Hz五人包\n3 = 卓威600Hz五人包\n4 = 三人包\n5 = 双人包\n6 = 豪华双人包\n7 = 豪华单人包\n8 = 单人包\n例如只监控双人包和单人包时填 5|8。也可以填完整区域名或 竞技、五人 这类简称。\n\n【check_interval 查询间隔】单位是秒，默认 30，表示每 30 秒查询一次；可填 30、60、90、180、300 等不小于 30 的整数。间隔越短提醒越及时，但耗电和请求次数也越多。\n\n【watch_seats 指定机位】可选，填机位号，多个用 | 分隔，例如 PC001|PC002；留空表示监控所选区域的全部机位。\n【min_free 通知阈值】监控范围空位数达到多少才通知，默认 1。\n【quiet_hours 免打扰】可选，格式如 23-8；留空表示不免打扰。\n【notify 通知开关】填 true 或 false。
+#!arguments=watch_areas:0,check_interval:30,watch_seats:0,min_free:1,quiet_hours:none,notify:true
+#!arguments-desc=【watch_areas 监控区域】填编号即可，多个区域用 | 分隔：\n0 = 全部区域（也可以填 all）\n1 = 氧化物2K425Hz竞技区\n2 = OLED2K500Hz五人包\n3 = 卓威600Hz五人包\n4 = 三人包\n5 = 双人包\n6 = 豪华双人包\n7 = 豪华单人包\n8 = 单人包\n例如只监控双人包和单人包时填 5|8。也可以填完整区域名或 竞技、五人 这类简称。\n\n【check_interval 查询间隔】单位是秒，默认 30，表示每 30 秒查询一次；可填 30、60、90、180、300 等不小于 30 的整数。间隔越短提醒越及时，但耗电和请求次数也越多。\n\n【watch_seats 指定机位】默认 0，表示监控所选区域的全部机位；只监控指定机位时填机位号，多个用 | 分隔，例如 PC001|PC002。\n【min_free 通知阈值】监控范围空位数达到多少才通知，默认 1。\n【quiet_hours 免打扰】默认 none，表示不免打扰；需要免打扰时填格式如 23-8。\n【notify 通知开关】填 true 或 false。
 
 [Rule]
 DOMAIN,chain36226.tmwanba.com,DIRECT
