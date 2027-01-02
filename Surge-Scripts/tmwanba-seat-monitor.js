@@ -61,7 +61,10 @@ var CONFIG = {
   // Surge cron 每 30 秒触发一次脚本；这里再按参数节流，
   // 所以可以填 30、60、90、180 等任意不小于 30 的秒数。
   interval: Math.min(3600, Math.max(30, parseInt(ARG.interval || "30", 10) || 30)),
-  minFree: Math.max(1, parseInt(ARG.minFree || "1", 10) || 1),
+  minFree: (function () {
+    var value = parseInt(ARG.minFree, 10);
+    return isNaN(value) ? 1 : Math.max(0, value);
+  })(),
   quiet: String(ARG.quiet || "").trim(),
   // 通知模式：每次 = 每次查询都通知当前全部空位；新增 = 只通知新空出的座位。
   notifyMode: /^(新增|new)$/i.test(String(ARG.mode || "每次").trim()) ? "new" : "every",
@@ -244,10 +247,13 @@ function inQuietHours() {
 }
 
 function notifyNewSeats(newSeats, current) {
-  if (!CONFIG.notify || !newSeats.length) return;
+  if (!CONFIG.notify) return;
+  // 通知阈值为 0 且为“每次”模式时，没有空位也通知。
+  if (!newSeats.length && !(CONFIG.minFree === 0 && CONFIG.notifyMode === "every")) return;
   if (current.monitoredFree.length < CONFIG.minFree) return;
 
   var lines = newSeats.map(function (item) { return item.area + " " + item.seat; });
+  if (!lines.length) lines = ["监控范围内暂无空位"];
   var subtitle = CONFIG.notifyMode === "every"
     ? "监控区域当前空位"
     : (CONFIG.seats.length ? "指定机位已空出" : "监控区域有新空位");
