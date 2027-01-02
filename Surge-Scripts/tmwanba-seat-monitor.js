@@ -63,6 +63,8 @@ var CONFIG = {
   interval: Math.min(3600, Math.max(30, parseInt(ARG.interval || "30", 10) || 30)),
   minFree: Math.max(1, parseInt(ARG.minFree || "1", 10) || 1),
   quiet: String(ARG.quiet || "").trim(),
+  // 通知模式：每次 = 每次查询都通知当前全部空位；新增 = 只通知新空出的座位。
+  notifyMode: /^(新增|new)$/i.test(String(ARG.mode || "每次").trim()) ? "new" : "every",
   notify: String(ARG.notify || "true").toLowerCase() !== "false"
 };
 
@@ -246,7 +248,9 @@ function notifyNewSeats(newSeats, current) {
   if (current.monitoredFree.length < CONFIG.minFree) return;
 
   var lines = newSeats.map(function (item) { return item.area + " " + item.seat; });
-  var subtitle = CONFIG.seats.length ? "指定机位已空出" : "监控区域有新空位";
+  var subtitle = CONFIG.notifyMode === "every"
+    ? "监控区域当前空位"
+    : (CONFIG.seats.length ? "指定机位已空出" : "监控区域有新空位");
   $notification.post(
     "空余座位提醒",
     subtitle,
@@ -266,7 +270,16 @@ function saveCurrent(current, shouldNotify) {
   });
 
   var pending = Array.isArray(state.pending) ? state.pending : [];
-  if (shouldNotify && newSeats.length) {
+  if (shouldNotify && CONFIG.notifyMode === "every") {
+    // 每次模式：每次定时查询都通知监控范围内当前全部空位，
+    // 同一座位一直空着也会重复通知；免打扰期间只记录，结束后报当前空位。
+    if (inQuietHours()) {
+      pending = current.monitoredFree.slice();
+    } else {
+      notifyNewSeats(current.monitoredFree, current);
+      pending = [];
+    }
+  } else if (shouldNotify && newSeats.length) {
     if (inQuietHours()) {
       var pendingKeys = {};
       pending.forEach(function (item) { pendingKeys[seatKey(item)] = true; });
@@ -278,7 +291,7 @@ function saveCurrent(current, shouldNotify) {
     }
   }
 
-  if (shouldNotify && !inQuietHours() && pending.length) {
+  if (shouldNotify && CONFIG.notifyMode !== "every" && !inQuietHours() && pending.length) {
     var currentKeys = {};
     current.monitoredFree.forEach(function (item) { currentKeys[seatKey(item)] = true; });
     var stillFree = pending.filter(function (item) { return currentKeys[seatKey(item)]; });
