@@ -1,20 +1,22 @@
 #!name=空余座位监控
-#!desc=监控 tmwanba 选座页的空余机位：Surge 面板显示各区域空位，监控范围内新增空位时通知，登录失效时提醒重新打开微信选座页。
+#!desc=监控 tmwanba 选座页的空余机位：Surge 面板显示各区域空位并通知，可选自动订座，登录失效时提醒重新打开微信选座页。
 #!category=座位监控
-#!arguments=监控区域:0,查询间隔秒:30,指定机位:0,通知阈值:1,免打扰时段:none,通知模式:每次,通知开关:true
-#!arguments-desc=【监控区域】填编号即可，多个区域用 | 分隔：\n0 = 全部区域（也可以填 all）\n1 = 氧化物2K425Hz竞技区\n2 = OLED2K500Hz五人包\n3 = 卓威600Hz五人包\n4 = 三人包\n5 = 双人包\n6 = 豪华双人包\n7 = 豪华单人包\n8 = 单人包\n例如只监控双人包和单人包时填 5|8。也可以填完整区域名或 竞技、五人 这类简称。\n\n【查询间隔秒】单位是秒，默认 30，表示每 30 秒查询一次；可填 30、60、90、180、300 等不小于 30 的整数。间隔越短提醒越及时，但耗电和请求次数也越多。\n\n【指定机位】默认 0，表示监控所选区域的全部机位；只监控指定机位时填机位号，多个用 | 分隔，例如 PC001|PC002。\n【通知阈值】监控范围空位数达到多少才通知，默认 1；填 0 表示“每次”模式下没有空位也通知。\n【免打扰时段】默认 none，表示不免打扰；需要免打扰时填格式如 23-8。\n【通知模式】默认 每次：每次查询都通知监控范围内当前全部空位，同一座位一直空着也会重复通知。填 新增 则只通知新空出的座位。\\n【通知开关】填 true 或 false。
+#!arguments=监控区域:0,查询间隔秒:30,指定机位:0,通知阈值:1,免打扰时段:none,通知模式:每次,自动订座:false,优先机位:0,最高费用:0,通知开关:true
+#!arguments-desc=【监控区域】填编号即可，多个区域用 | 分隔：\n0 = 全部区域（也可以填 all）\n1 = 氧化物2K425Hz竞技区\n2 = OLED2K500Hz五人包\n3 = 卓威600Hz五人包\n4 = 三人包\n5 = 双人包\n6 = 豪华双人包\n7 = 豪华单人包\n8 = 单人包\n例如只监控双人包和单人包时填 5|8。也可以填完整区域名或 竞技、五人 这类简称。\n\n【查询间隔秒】单位是秒，默认 30，表示每 30 秒查询一次；可填 30、60、90、180、300 等不小于 30 的整数。间隔越短提醒越及时，但耗电和请求次数也越多。\n\n【指定机位】默认 0，表示监控所选区域的全部机位；只监控指定机位时只填数字，多个用 | 分隔，例如 1|2 表示 PC001、PC002。\n【通知阈值】监控范围空位数达到多少才通知，默认 1；填 0 表示“每次”模式下没有空位也通知。\n【免打扰时段】默认 none，表示不免打扰；需要免打扰时填格式如 23-8。\n【通知模式】默认 每次：每次查询都通知监控范围内当前全部空位，同一座位一直空着也会重复通知。填 新增 则只通知新空出的座位。\n【自动订座】默认 false。填 true 后，监控范围内有空位时自动下单：到店时间选下一个整点或半点，距到店少于 15 分钟则再加半小时；30 分钟内免费，超过从余额扣费。首次使用前需先手动订一次座，模块会保存下单信息。\n【优先机位】只填数字，按顺序填，多个用 | 分隔，例如 7|80|36 表示优先 PC007、PC080、PC036；优先机位都不空时订监控区域内的其他空位。0 表示不设优先。\n【最高费用】自动订座可接受的最高费用（元），默认 0 表示不设上限；超过上限不下单。\n【通知开关】填 true 或 false。
 
 [Rule]
 DOMAIN,chain36226.tmwanba.com,DIRECT
+DOMAIN,api36226.tmwanba.com,DIRECT
 
 [Panel]
 SeatMonitor = title="空余座位",content="还没有登录态\n请先在微信里打开一次选座页面",style=info,script-name=tmwanba-seat-panel,update-interval=60
 
 [Script]
-tmwanba-seat-capture = type=http-request,pattern=^https://chain36226\.tmwanba\.com/(default|dingzuo)/,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&notify={{{通知开关}}}",timeout=10
-tmwanba-seat-response = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,requires-body=true,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&notify={{{通知开关}}}",timeout=10
-tmwanba-seat-cron = type=cron,cronexp="*/30 * * * * *",script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&notify={{{通知开关}}}",timeout=15,wake-system=true
-tmwanba-seat-panel = type=generic,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&notify={{{通知开关}}}",timeout=15
+tmwanba-seat-capture = type=http-request,pattern=^https://chain36226\.tmwanba\.com/(default|dingzuo)/,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&autoBook={{{自动订座}}}&priority={{{优先机位}}}&maxFee={{{最高费用}}}&notify={{{通知开关}}}",timeout=10
+tmwanba-order-capture = type=http-request,pattern=^https://api36226\.tmwanba\.com/order(?:\?|$),script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,requires-body=true,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&autoBook={{{自动订座}}}&priority={{{优先机位}}}&maxFee={{{最高费用}}}&notify={{{通知开关}}}",timeout=10
+tmwanba-seat-response = type=http-response,pattern=^https://chain36226\.tmwanba\.com/dingzuo/item(?:\?|$),script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,requires-body=true,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&autoBook={{{自动订座}}}&priority={{{优先机位}}}&maxFee={{{最高费用}}}&notify={{{通知开关}}}",timeout=10
+tmwanba-seat-cron = type=cron,cronexp="*/30 * * * * *",script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&autoBook={{{自动订座}}}&priority={{{优先机位}}}&maxFee={{{最高费用}}}&notify={{{通知开关}}}",timeout=15,wake-system=true
+tmwanba-seat-panel = type=generic,script-path=https://raw.githubusercontent.com/neeko8/Surge/main/Surge-Scripts/tmwanba-seat-monitor.js,argument="areas={{{监控区域}}}&interval={{{查询间隔秒}}}&seats={{{指定机位}}}&minFree={{{通知阈值}}}&quiet={{{免打扰时段}}}&mode={{{通知模式}}}&autoBook={{{自动订座}}}&priority={{{优先机位}}}&maxFee={{{最高费用}}}&notify={{{通知开关}}}",timeout=15
 
 [MITM]
-hostname = %APPEND% chain36226.tmwanba.com
+hostname = %APPEND% chain36226.tmwanba.com, api36226.tmwanba.com

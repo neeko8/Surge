@@ -12,6 +12,7 @@
 
 var AUTH_KEY = "tmwanba_seat_monitor_auth_v1";
 var STATE_KEY = "tmwanba_seat_monitor_state_v1";
+var ORDER_KEY = "tmwanba_seat_monitor_order_v1";
 var doneCalled = false;
 
 function finish(result) {
@@ -56,8 +57,18 @@ var CONFIG = {
     return AREA_BY_NUMBER[area] || area;
   }),
   seats: splitList(ARG.seats || "0")
-    .map(function (s) { return s.toUpperCase(); })
-    .filter(function (s) { return s !== "0" && s !== "ALL"; }),
+    .map(normalizeSeatInput)
+    .filter(function (s) { return s && s !== "PC000"; }),
+  // 优先机位只填数字即可，例如 7|80|36，越靠前越优先；0 表示不设优先。
+  prioritySeats: splitList(ARG.priority || "0")
+    .map(normalizeSeatInput)
+    .filter(function (s) { return s && s !== "PC000"; }),
+  autoBook: /^(true|1|yes|是|开|开启)$/i.test(String(ARG.autoBook || "false").trim()),
+  // 最高费用：0 表示不设上限。
+  maxFee: (function () {
+    var value = parseFloat(ARG.maxFee);
+    return isNaN(value) ? 0 : Math.max(0, value);
+  })(),
   // Surge cron 每 30 秒触发一次脚本；这里再按参数节流，
   // 所以可以填 30、60、90、180 等任意不小于 30 的秒数。
   interval: Math.min(3600, Math.max(30, parseInt(ARG.interval || "30", 10) || 30)),
@@ -76,6 +87,16 @@ function splitList(value) {
     .split(/[|，,、;；]/)
     .map(function (s) { return s.trim(); })
     .filter(Boolean);
+}
+
+function normalizeSeatInput(value) {
+  var seat = String(value || "").trim().toUpperCase();
+  if (/^\d+$/.test(seat)) {
+    var number = String(parseInt(seat, 10));
+    while (number.length < 3) number = "0" + number;
+    return "PC" + number;
+  }
+  return seat;
 }
 
 function readJSON(key) {
@@ -122,9 +143,54 @@ function buildCookie(cookies) {
     .join("; ");
 }
 
+function parseForm(body) {
+  var out = {};
+  String(body || "").split("&").forEach(function (pair) {
+    if (!pair) return;
+    var idx = pair.indexOf("=");
+    var key = idx < 0 ? pair : pair.slice(0, idx);
+    var value = idx < 0 ? "" : pair.slice(idx + 1);
+    try {
+      out[decodeURIComponent(key.replace(/\+/g, " "))] = decodeURIComponent(value.replace(/\+/g, " "));
+    } catch (e) {
+      out[key] = value;
+    }
+  });
+  return out;
+}
+
+function captureOrderTemplate() {
+  var form = parseForm($request.body || "");
+  if (!form.mch_uid || !form.uid) return finish();
+  var json = {};
+  try { json = JSON.parse(form.json || "{}"); } catch (e) {}
+  var old = readJSON(ORDER_KEY) || {};
+  var template = {
+    orderUrl: $request.url,
+    mch_id: form.mch_id || "",
+    uid: form.uid || "",
+    mch_uid: form.mch_uid || "",
+    type: form.type || "23",
+    body: form.body || "",
+    cloud: form.cloud || "1",
+    is_send: form.is_send || "1",
+    _new_sc: form._new_sc || "1",
+    num: json.num,
+    cz_from: json.cz_from,
+    phone: json.phone || "",
+    capturedAt: now()
+  };
+  writeJSON(ORDER_KEY, template);
+  if (CONFIG.notify && old.mch_uid !== template.mch_uid) {
+    $notification.post("座位监控", "订座信息已保存", "自动订座所需的下单信息已更新。", { sound: false });
+  }
+  return finish();
+}
+
 function captureRequest() {
   var headers = $request.headers || {};
   if (headerValue(headers, "X-Seat-Monitor")) return finish();
+  if (/\/order(?:\?|$)/.test($request.url || "")) return captureOrderTemplate();
 
   var cookies = parseCookies(headerValue(headers, "Cookie"));
   if (!cookies.chain) return finish();
@@ -199,12 +265,12 @@ function parseSeatData(payload) {
 
     totalFree += free.length;
     totalSeats += free.length + occupied.length;
-    areas.push({ name: area, free: free, occupiedCount: occupied.length });
+    areas.push({ name: area, id: String(item.id || ""), type: String(item.type || "0"), free: free, occupiedCount: occupied.length });
 
     var selectedArea = areaSelected(area, areaNames);
     free.forEach(function (seat) {
       var selectedSeat = !CONFIG.seats.length || CONFIG.seats.indexOf(seat) >= 0;
-      if (selectedArea && selectedSeat) monitoredFree.push({ area: area, seat: seat });
+      if (selectedArea && selectedSeat) monitoredFree.push({ area: area, areaId: String(item.id || ""), areaType: String(item.type || "0"), seat: seat });
     });
   });
 
@@ -433,6 +499,167 @@ function captureResponse() {
   finish();
 }
 
+
+function formEncode(fields) {
+  return Object.keys(fields).map(function (key) {
+    return encodeURIComponent(key) + "=" + encodeURIComponent(fields[key] == null ? "" : String(fields[key]));
+  }).join("&");
+}
+
+function formatDateTime(timestamp) {
+  var d = new Date(timestamp);
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+    " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":00";
+}
+
+function arrivalSlot() {
+  var slot = Math.floor(now() / (30 * 60 * 1000)) * 30 * 60 * 1000 + 30 * 60 * 1000;
+  // 距到店时间少于 15 分钟时，再往后加半小时。
+  if (slot - now() < 15 * 60 * 1000) slot += 30 * 60 * 1000;
+  return slot;
+}
+
+function chooseSeat(current) {
+  for (var i = 0; i < CONFIG.prioritySeats.length; i++) {
+    for (var j = 0; j < current.monitoredFree.length; j++) {
+      if (current.monitoredFree[j].seat === CONFIG.prioritySeats[i]) return current.monitoredFree[j];
+    }
+  }
+  return current.monitoredFree[0] || null;
+}
+
+function postForm(url, fields, headers, callback) {
+  headers["Content-Type"] = "application/x-www-form-urlencoded";
+  headers["X-Seat-Monitor"] = "1";
+  $httpClient.post({
+    url: url,
+    headers: headers,
+    body: formEncode(fields),
+    timeout: 15,
+    "auto-cookie": false,
+    "auto-redirect": false
+  }, function (error, response, data) {
+    if (error) return callback({ type: "network", message: String(error) });
+    var status = response ? Number(response.status || 0) : 0;
+    var payload = null;
+    try { payload = JSON.parse(data || ""); } catch (e) {}
+    callback(null, { status: status, payload: payload, raw: data || "" });
+  });
+}
+
+function autoBookNotify(subtitle, body, sound) {
+  if (CONFIG.notify) $notification.post("自动订座", subtitle, body, { sound: !!sound });
+}
+
+function maybeAutoBook(current, done) {
+  if (!CONFIG.autoBook || !current.monitoredFree.length) return done();
+  var state = readJSON(STATE_KEY) || {};
+  if (state.bookedUntil && state.bookedUntil > now()) return done();
+  if (state.bookingInProgressAt && now() - state.bookingInProgressAt < 2 * 60 * 1000) return done();
+  if (state.autoBookCooldownUntil && state.autoBookCooldownUntil > now()) return done();
+
+  var auth = readJSON(AUTH_KEY);
+  var template = readJSON(ORDER_KEY);
+  if (!auth || !auth.cookies || !auth.cookies.chain) return done();
+  if (!template || !template.mch_uid) {
+    if (!state.noTemplateNotified) {
+      autoBookNotify("还不能自动订座", "请先手动订一次座，模块会保存下单所需信息。", true);
+      state.noTemplateNotified = true;
+      writeJSON(STATE_KEY, state);
+    }
+    return done();
+  }
+
+  var seat = chooseSeat(current);
+  var slot = arrivalSlot();
+  var endTime = formatDateTime(slot);
+  var origin = String(auth.itemUrl || "").replace(/\/dingzuo\/item.*$/, "");
+  if (!origin) return done();
+
+  state.bookingInProgressAt = now();
+  writeJSON(STATE_KEY, state);
+
+  var headers = {
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "X-Requested-With": "XMLHttpRequest",
+    "Cookie": buildCookie(auth.cookies)
+  };
+  if (auth.userAgent) headers["User-Agent"] = auth.userAgent;
+  if (auth.referer) headers["Referer"] = auth.referer;
+
+  postForm(origin + "/dingzuo/confirm", {
+    "end_time": endTime,
+    "machines[0][name]": seat.seat,
+    "machines[0][area_name]": seat.area,
+    "machines[0][area_id]": seat.areaId,
+    "machines[0][areaType]": seat.areaType || "0"
+  }, headers, function (error, result) {
+    var state = readJSON(STATE_KEY) || {};
+    state.bookingInProgressAt = 0;
+    if (error || !result.payload || String(result.payload.code) !== "0") {
+      state.autoBookCooldownUntil = now() + 5 * 60 * 1000;
+      writeJSON(STATE_KEY, state);
+      autoBookNotify("订座确认失败", seat.area + " " + seat.seat + " 确认失败，稍后会再试。", false);
+      return done();
+    }
+
+    var money = Number((result.payload.data || {}).money || 0);
+    if (CONFIG.maxFee > 0 && money > CONFIG.maxFee) {
+      state.autoBookCooldownUntil = now() + 30 * 60 * 1000;
+      writeJSON(STATE_KEY, state);
+      autoBookNotify("费用超过上限", seat.area + " " + seat.seat + " 需付 " + money + " 元，超过上限 " + CONFIG.maxFee + " 元，已取消下单。", true);
+      return done();
+    }
+
+    var orderJson = {
+      num: template.num,
+      cz_from: template.cz_from,
+      seat: [{ name: seat.seat, area_id: seat.areaId, area_name: seat.area, areaType: seat.areaType || "0" }],
+      end_time: endTime,
+      phone: template.phone
+    };
+    var orderHeaders = {};
+    if (auth.userAgent) orderHeaders["User-Agent"] = auth.userAgent;
+    if (auth.referer) orderHeaders["Referer"] = auth.referer;
+
+    state.bookingInProgressAt = now();
+    writeJSON(STATE_KEY, state);
+    postForm(template.orderUrl || "https://api36226.tmwanba.com/order", {
+      mch_id: template.mch_id,
+      uid: template.uid,
+      mch_uid: template.mch_uid,
+      money: money,
+      type: template.type || "23",
+      json: JSON.stringify(orderJson),
+      body: template.body || "",
+      cloud: template.cloud || "1",
+      is_send: template.is_send || "1",
+      _new_sc: template._new_sc || "1"
+    }, orderHeaders, function (error2, result2) {
+      var state2 = readJSON(STATE_KEY) || {};
+      state2.bookingInProgressAt = 0;
+      if (!error2 && result2.payload && String(result2.payload.code) === "0") {
+        state2.bookedUntil = slot;
+        state2.lastBooked = { area: seat.area, seat: seat.seat, endTime: endTime, money: money, at: now() };
+        writeJSON(STATE_KEY, state2);
+        autoBookNotify("订座成功", seat.area + " " + seat.seat + "\n到店时间 " + endTime.slice(11, 16) + "｜费用 " + money + " 元", true);
+      } else if (error2) {
+        // 下单请求结果不确定时先暂停，避免重复下单重复扣费。
+        state2.autoBookCooldownUntil = now() + 30 * 60 * 1000;
+        writeJSON(STATE_KEY, state2);
+        autoBookNotify("订座结果不确定", seat.area + " " + seat.seat + " 下单请求失败，请打开微信确认是否已订上。", true);
+      } else {
+        state2.autoBookCooldownUntil = now() + 5 * 60 * 1000;
+        writeJSON(STATE_KEY, state2);
+        var msg = result2.payload && result2.payload.msg ? String(result2.payload.msg) : "下单失败";
+        autoBookNotify("订座失败", seat.area + " " + seat.seat + "：" + msg, false);
+      }
+      done();
+    });
+  });
+}
+
 function runCron() {
   var state = readJSON(STATE_KEY) || {};
   var lastCheckAt = Number(state.lastCheckAt || 0);
@@ -461,7 +688,7 @@ function runCron() {
       return finish();
     }
     saveCurrent(current, true);
-    finish();
+    maybeAutoBook(current, finish);
   });
 }
 
@@ -512,6 +739,11 @@ function panelResult(state, errorMessage) {
   var content = lines.join("\n") +
     "\n监控范围空余：" + seatLine +
     "\n更新 " + formatTime(state.updatedAt) + "｜每 " + CONFIG.interval + " 秒查询｜登录态 " + formatAge(auth.capturedAt);
+  if (CONFIG.autoBook) {
+    var template = readJSON(ORDER_KEY);
+    content += "\n自动订座：" + (template && template.mch_uid ? "已开启" : "已开启（需先手动订一次保存信息）");
+    if (state.lastBooked) content += "｜上次订 " + state.lastBooked.seat + " 到店 " + String(state.lastBooked.endTime || "").slice(11, 16);
+  }
   if (errorMessage) content += "\n⚠ " + errorMessage;
 
   return {
